@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
-import { memoryApi, aiApi, API } from "../lib/api";
-import { toast } from "sonner";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { memoryApi, workspaceHealth } from "../lib/api";
+import { buildNeuralGraph, filterNeuralGraph, canvasPoint, hitNode } from "../lib/workspaceTelemetry";
 
 /**
  * NeuralMatrix — Futuristic Spatial Memory & Sub-Agent Constellation HUD
@@ -8,80 +8,42 @@ import { toast } from "sonner";
  * in a 3D spatial interactive network with real-time vector similarity beams.
  */
 export default function NeuralMatrix() {
-  const [nodes, setNodes] = useState([]);
-  const [links, setLinks] = useState([]);
-  const [selectedNode, setSelectedNode] = useState(null);
+  const [graph, setGraph] = useState(()=>buildNeuralGraph(null,null));
+  const [selectedId, setSelectedId] = useState(null);
   const [filterQuery, setFilterQuery] = useState("");
   const [loading, setLoading] = useState(true);
+  const requestSeq=useRef(0);
+  const {nodes,links}=useMemo(()=>filterNeuralGraph(graph,filterQuery),[graph,filterQuery]);
+  const selectedNode=nodes.find(n=>n.id===selectedId) || null;
 
   const canvasRef = useRef(null);
   const animFrameRef = useRef(null);
   const transformRef = useRef({ x: 0, y: 0, scale: 1 });
-  const isDraggingRef = useRef(false);
-  const dragStartRef = useRef({ x: 0, y: 0 });
+  const dragRef = useRef(null);
 
-  // Fetch Cortex memories and system health metrics to construct neural constellation
+  // Read authenticated memory records without incrementing usage counters,
+  // running a relevance query or implying configured agents are active.
   const fetchMatrixData = useCallback(async () => {
+    const request=++requestSeq.current;
     setLoading(true);
     try {
-      const [memoriesRes, healthRes] = await Promise.allSettled([
-        memoryApi.getRelevant("cortex system agent memory", 12),
-        fetch(`${API}/system/health`).then((r) => r.json()),
-      ]);
-
-      const initialNodes = [
-        { id: "cortex_core", label: "Cortex Core Engine", type: "core", x: 0, y: 0, radius: 28, color: "#00F0FF" },
-        { id: "agent_warroom", label: "War Room Multi-Agent", type: "agent", x: -140, y: -120, radius: 20, color: "#A855F7" },
-        { id: "agent_adversary", label: "Adversary Engine", type: "agent", x: 140, y: -120, radius: 20, color: "#FF003C" },
-        { id: "agent_deadreckoning", label: "Dead Reckoning Stream", type: "agent", x: 180, y: 80, radius: 20, color: "#F59E0B" },
-        { id: "system_telemetry", label: "System Telemetry", type: "system", x: -180, y: 90, radius: 20, color: "#39FF14" },
-      ];
-
-      const initialLinks = [
-        { source: "cortex_core", target: "agent_warroom", similarity: 0.98 },
-        { source: "cortex_core", target: "agent_adversary", similarity: 0.95 },
-        { source: "cortex_core", target: "agent_deadreckoning", similarity: 0.92 },
-        { source: "cortex_core", target: "system_telemetry", similarity: 0.99 },
-      ];
-
-      const rawMems = memoriesRes.status === "fulfilled" ? memoriesRes.value : null;
-      const mems = Array.isArray(rawMems) ? rawMems : Array.isArray(rawMems?.memories) ? rawMems.memories : [];
-      if (mems.length > 0) {
-        mems.forEach((m, idx) => {
-          const angle = (Math.PI * 2 * idx) / mems.length;
-          const dist = 220 + (idx % 3) * 40;
-          const nodeId = `mem_${m.id || idx}`;
-          initialNodes.push({
-            id: nodeId,
-            label: m.content ? m.content.slice(0, 30) + "..." : `Memory #${idx + 1}`,
-            fullContent: m.content || "Empty vector payload",
-            type: "memory",
-            x: Math.cos(angle) * dist,
-            y: Math.sin(angle) * dist,
-            radius: 14,
-            color: "#60A5FA",
-            similarityScore: m.score || 0.88,
-          });
-          initialLinks.push({
-            source: "cortex_core",
-            target: nodeId,
-            similarity: m.score || (0.85 + (idx % 10) * 0.01),
-          });
-        });
-      }
-
-      setNodes(initialNodes);
-      setLinks(initialLinks);
-    } catch (err) {
-      toast.error("Failed to sync neural matrix data.");
+      const [memoriesRes,healthRes]=await Promise.allSettled([memoryApi.list(),workspaceHealth()]);
+      if (request!==requestSeq.current) return;
+      setGraph(buildNeuralGraph(memoriesRes.status==="fulfilled"?memoriesRes.value:null,
+        healthRes.status==="fulfilled"?healthRes.value:null));
+      setSelectedId(null);
+    } catch {
+      if (request===requestSeq.current) {setGraph(buildNeuralGraph(null,null));setSelectedId(null);}
     } finally {
-      setLoading(false);
+      if (request===requestSeq.current) setLoading(false);
     }
   }, []);
 
+  const invalidateRequests=useCallback(()=>{requestSeq.current++;},[]);
   useEffect(() => {
     fetchMatrixData();
-  }, [fetchMatrixData]);
+    return invalidateRequests;
+  }, [fetchMatrixData,invalidateRequests]);
 
   // Spatial Canvas Rendering Loop
   useEffect(() => {
@@ -118,8 +80,8 @@ export default function NeuralMatrix() {
         ctx.moveTo(srcNode.x, srcNode.y);
         ctx.lineTo(tgtNode.x, tgtNode.y);
         ctx.strokeStyle = srcNode.color || "#00F0FF";
-        ctx.globalAlpha = 0.35 + Math.sin(phase + link.similarity * 10) * 0.15;
-        ctx.lineWidth = Math.max(1, link.similarity * 3);
+        ctx.globalAlpha = 0.35 + Math.sin(phase + (link.similarity ?? 0) * 10) * 0.15;
+        ctx.lineWidth = link.similarity==null ? 1 : Math.max(1, link.similarity * 3);
         ctx.setLineDash([6, 4]);
         ctx.stroke();
         ctx.restore();
@@ -131,7 +93,7 @@ export default function NeuralMatrix() {
         ctx.font = "10px monospace";
         ctx.fillStyle = "#00F0FF";
         ctx.globalAlpha = 0.8;
-        ctx.fillText(`${Math.round(link.similarity * 100)}% Link`, midX + 6, midY - 4);
+        ctx.fillText(link.kind==="cosine" ? "cos "+link.similarity.toFixed(2) : link.kind==="record" ? "record" : "configured", midX + 6, midY - 4);
         ctx.restore();
       });
 
@@ -181,27 +143,47 @@ export default function NeuralMatrix() {
     };
   }, [nodes, links, selectedNode]);
 
-  // Handle Dragging Pan / Zoom Controls
-  const handleMouseDown = (e) => {
-    isDraggingRef.current = true;
-    dragStartRef.current = { x: e.clientX - transformRef.current.x, y: e.clientY - transformRef.current.y };
+  // Canvas backing pixels and CSS pixels are different. Reverse the
+  // same transform used to draw, and treat a short pointer press as a click.
+  const handlePointerDown = (e) => {
+    const canvas=canvasRef.current,rect=canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    dragRef.current={id:e.pointerId,x:e.clientX,y:e.clientY,px:canvas.width/rect.width,py:canvas.height/rect.height,
+      startX:transformRef.current.x,startY:transformRef.current.y,moved:false};
+    canvas.setPointerCapture?.(e.pointerId);
   };
+  const handlePointerMove = (e) => {
+    const drag=dragRef.current;if(!drag || drag.id!==e.pointerId)return;
+    const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+    if (Math.hypot(dx,dy)>4) drag.moved=true;
+    if (drag.moved) {
+      transformRef.current.x=drag.startX+dx*drag.px;
+      transformRef.current.y=drag.startY+dy*drag.py;
+    }
+  };
+  const handlePointerUp = (e) => {
+    const drag=dragRef.current,canvas=canvasRef.current;
+    dragRef.current=null;
+    if (!drag || drag.id!==e.pointerId || drag.moved || Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>4) return;
+    const point=canvasPoint(e.clientX,e.clientY,canvas.getBoundingClientRect(),canvas.width,canvas.height,transformRef.current);
+    setSelectedId(hitNode(nodes,point)?.id ?? null);
+  };
+  const handlePointerCancel=()=>{dragRef.current=null;};
 
-  const handleMouseMove = (e) => {
-    if (!isDraggingRef.current) return;
-    transformRef.current.x = e.clientX - dragStartRef.current.x;
-    transformRef.current.y = e.clientY - dragStartRef.current.y;
-  };
+  useEffect(()=>{
+    const canvas=canvasRef.current;if(!canvas)return;
+    const wheel=e=>{
+      e.preventDefault();
+      const point=canvasPoint(e.clientX,e.clientY,canvas.getBoundingClientRect(),canvas.width,canvas.height,transformRef.current);
+      const old=transformRef.current;
+      const next=Math.min(2.5,Math.max(0.4,old.scale*(e.deltaY<0?1.1:0.9)));
+      if(point){old.x+=(old.scale-next)*point.x;old.y+=(old.scale-next)*point.y;}
+      old.scale=next;
+    };
+    canvas.addEventListener("wheel",wheel,{passive:false});
+    return ()=>canvas.removeEventListener("wheel",wheel);
+  },[]);
 
-  const handleMouseUp = () => {
-    isDraggingRef.current = false;
-  };
-
-  const handleWheel = (e) => {
-    e.preventDefault();
-    const zoomFactor = e.deltaY < 0 ? 1.1 : 0.9;
-    transformRef.current.scale = Math.min(2.5, Math.max(0.4, transformRef.current.scale * zoomFactor));
-  };
 
   return (
     <div className="relative w-full h-full bg-[#05050A] text-slate-100 flex flex-col overflow-hidden select-none font-sans">
@@ -213,7 +195,7 @@ export default function NeuralMatrix() {
             Spatial Neural Matrix
           </h2>
           <span className="text-xs px-2 py-0.5 rounded-full bg-cyan-950/60 border border-cyan-500/30 text-cyan-300 font-mono">
-            {nodes.length} Nodes Synchronized
+            {loading ? "Loading" : graph.memoryStatus==="unavailable" ? "Memory source unavailable" : graph.visibleMemoryCount+" of "+graph.memoryCount+" listed memories"}
           </span>
         </div>
 
@@ -224,21 +206,33 @@ export default function NeuralMatrix() {
             className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-cyan-500/30 text-xs font-mono text-cyan-300 flex items-center gap-2 transition-all"
           >
             <i className={`fa-solid fa-rotate ${loading ? "animate-spin" : ""}`} />
-            Sync Vectors
+            Refresh records
           </button>
         </div>
       </div>
 
+      <div className="px-4 py-2 flex flex-wrap items-center gap-2 text-[10px] font-mono text-slate-400 border-b border-cyan-500/10">
+        <span role="status">{graph.health ? "Backend reports "+graph.health.status : "Backend health unavailable"} · configured nodes are not live agents · cosine = stored vector comparison, not proof of common model</span>
+        <input aria-label="Filter memory nodes" placeholder="Filter shown memories…" value={filterQuery}
+          onChange={e=>{setFilterQuery(e.target.value);setSelectedId(null);}} className="bg-zinc-950 border border-cyan-500/30 rounded px-2 py-1 text-slate-200"/>
+      </div>
+      <div className="px-4 py-1 flex gap-1 overflow-x-auto flex-shrink-0" aria-label="Neural nodes">
+        {nodes.map(node=><button key={node.id} onClick={()=>setSelectedId(node.id)} aria-pressed={selectedId===node.id}
+          className="px-2 py-1 rounded text-[10px] font-mono whitespace-nowrap border border-cyan-500/20" style={{color:node.color}}>
+          {node.label}</button>)}
+      </div>
       {/* 3D Spatial Canvas */}
       <div className="relative flex-1 cursor-grab active:cursor-grabbing overflow-hidden">
         <canvas
           ref={canvasRef}
           width={1200}
           height={800}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onWheel={handleWheel}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          style={{touchAction:"none"}}
+          aria-label="Neural graph canvas"
           className="w-full h-full"
         />
 
@@ -250,7 +244,8 @@ export default function NeuralMatrix() {
                 {selectedNode.type} Node Details
               </span>
               <button
-                onClick={() => setSelectedNode(null)}
+                onClick={() => setSelectedId(null)}
+                aria-label="Close node details"
                 className="text-slate-400 hover:text-slate-200 text-sm"
               >
                 <i className="fa-solid fa-xmark" />
@@ -262,12 +257,11 @@ export default function NeuralMatrix() {
                 {selectedNode.fullContent}
               </p>
             )}
-            <div className="text-xs font-mono text-slate-400 flex items-center justify-between">
-              <span>Vector Similarity:</span>
-              <span className="text-cyan-400 font-bold">
-                {selectedNode.similarityScore ? `${Math.round(selectedNode.similarityScore * 100)}%` : "100% Core"}
-              </span>
-            </div>
+            <p className="text-xs font-mono text-slate-400">{selectedNode.detail}</p>
+            {links.filter(l=>l.kind==="cosine" && (l.source===selectedNode.id || l.target===selectedNode.id)).map(l=>{
+              const other=nodes.find(n=>n.id===(l.source===selectedNode.id?l.target:l.source));
+              return <div key={l.source+"-"+l.target} className="mt-1 text-xs font-mono text-cyan-400">Stored vector cosine with {other?.label}: {l.similarity.toFixed(3)}</div>;
+            })}
           </div>
         )}
       </div>

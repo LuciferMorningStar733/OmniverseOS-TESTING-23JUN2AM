@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { analytics } from "../lib/api";
+import { analyticsActivity, workspaceHealth } from "../lib/api";
+import { normalizeActivity, normalizeHealth, activityTrend, activityShares, activityHeatmap, sumAvailable } from "../lib/workspaceTelemetry";
 import {
   AreaChart, Area, BarChart, Bar, LineChart, Line,
   XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Cell,
@@ -8,14 +9,6 @@ import {
 } from "recharts";
 
 const C = { cyan:"#00F0FF", green:"#39FF14", red:"#FF003C", yellow:"#FCEE09", purple:"#C778DD", orange:"#FF6B35", blue:"#60A5FA" };
-
-const genTimeline = () =>
-  Array.from({ length: 14 }, (_, i) => {
-    const d = new Date(); d.setDate(d.getDate() - 13 + i);
-    return { day: d.toLocaleDateString("en",{weekday:"short"}), notes: Math.floor(Math.random()*8+1), tasks: Math.floor(Math.random()*12+2), messages: Math.floor(Math.random()*40+10), memories: Math.floor(Math.random()*5) };
-  });
-const TIMELINE = genTimeline();
-const RADAR_KEYS = ["Focus","Output","Velocity","Recall","Efficiency"];
 
 function MetricCard({ label, value, sub, color, icon, delay=0, trend }) {
   return (
@@ -39,7 +32,7 @@ function MetricCard({ label, value, sub, color, icon, delay=0, trend }) {
       {trend !== undefined && (
         <div className="flex items-center gap-1 mt-1">
           <i className={`fa-solid fa-arrow-trend-${trend>=0?"up":"down"} text-[9px]`} style={{ color: trend>=0?C.green:C.red }} />
-          <span className="text-[9px] font-mono" style={{ color: trend>=0?C.green:C.red }}>{trend>=0?"+":""}{trend}% vs last week</span>
+          <span className="text-[9px] font-mono" style={{ color: trend>=0?C.green:C.red }}>{trend>=0?"+":""}{trend}% vs prior complete UTC week</span>
         </div>
       )}
     </motion.div>
@@ -79,11 +72,10 @@ function CyberTooltip({ active, payload, label }) {
   );
 }
 
-function ActivityHeatmap() {
-  const weeks=16, days=7;
-  const cells = Array.from({ length:weeks*days }, () => ({ value: Math.random()<0.3?0:Math.floor(Math.random()*10) }));
-  const maxV = Math.max(...cells.map(c=>c.value),1);
-  const col = (v) => v===0 ? "rgba(255,255,255,0.04)" : `rgba(0,240,255,${0.15+v/maxV*0.75})`;
+function ActivityHeatmap({data}) {
+  const cells = activityHeatmap(data), days=7, weeks=cells.length/7;
+  const maxV = Math.max(...cells.map(c=>c.value ?? 0),1);
+  const col = (v) => v===null ? "rgba(148,163,184,0.13)" : v===0 ? "rgba(255,255,255,0.04)" : `rgba(0,240,255,${0.15+v/maxV*0.75})`;
   return (
     <div>
       <div className="flex gap-0.5">
@@ -95,22 +87,23 @@ function ActivityHeatmap() {
         {Array.from({ length:weeks }).map((_,w)=>(
           <div key={w} className="flex flex-col gap-0.5">
             {Array.from({ length:days }).map((_,d)=>(
-              <div key={d} style={{ width:10, height:10, borderRadius:2, background:col(cells[w*days+d].value) }} />
+              <div key={d} title={cells[w*days+d].date ? cells[w*days+d].date+": "+(cells[w*days+d].value ?? "Unavailable") : "Outside snapshot"} style={{ width:10, height:10, borderRadius:2, background:col(cells[w*days+d].value) }} />
             ))}
           </div>
         ))}
       </div>
       <div className="flex items-center gap-1.5 mt-2">
         <span className="font-mono text-[8px] text-slate-600">Less</span>
-        {[0,2,4,7,10].map((v,i)=><div key={i} style={{ width:9, height:9, borderRadius:2, background:col(v) }} />)}
-        <span className="font-mono text-[8px] text-slate-600">More</span>
+        {[0,.2,.4,.7,1].map((v,i)=><div key={i} style={{ width:9, height:9, borderRadius:2, background:col(v*maxV) }} />)}
+        <span className="font-mono text-[8px] text-slate-600">More · grey: unknown</span>
       </div>
     </div>
   );
 }
 
 function Gauge({ value, max=100, color=C.cyan, label, size=80 }) {
-  const pct=Math.min(value/max,1), r=(size-10)/2, circ=2*Math.PI*r;
+  const known=typeof value==="number" && Number.isFinite(value) && value>=0;
+  const pct=known?Math.min(value/max,1):0, r=(size-10)/2, circ=2*Math.PI*r;
   const dash=circ*pct*0.75, rot=-225;
   return (
     <div className="flex flex-col items-center gap-1.5">
@@ -126,7 +119,7 @@ function Gauge({ value, max=100, color=C.cyan, label, size=80 }) {
           style={{ transform:`rotate(${rot}deg)`, transformOrigin:"center", filter:`drop-shadow(0 0 4px ${color}80)` }} />
         <text x="50%" y="52%" textAnchor="middle" dominantBaseline="middle"
           fill={color} fontSize={size*0.22} fontWeight={800} fontFamily="'JetBrains Mono',monospace">
-          {Math.round(pct*100)}%
+          {known ? Math.round(pct*100)+"%" : "—"}
         </text>
       </svg>
       <div className="font-mono text-[9px] uppercase tracking-widest text-slate-500">{label}</div>
@@ -135,13 +128,15 @@ function Gauge({ value, max=100, color=C.cyan, label, size=80 }) {
 }
 
 function Counter({ target, duration=1200 }) {
-  const [val, setVal] = useState(0);
+  const [val, setVal] = useState(target ?? null);
   useEffect(() => {
-    const start=Date.now();
-    const tick=()=>{ const p=Math.min((Date.now()-start)/duration,1), e=1-Math.pow(1-p,3); setVal(Math.round(e*target)); if(p<1) requestAnimationFrame(tick); };
-    requestAnimationFrame(tick);
+    if (target===null || target===undefined) { setVal(null); return; }
+    const start=Date.now(); let frame;
+    const tick=()=>{ const p=Math.min((Date.now()-start)/duration,1), e=1-Math.pow(1-p,3); setVal(Math.round(e*target)); if(p<1) frame=requestAnimationFrame(tick); };
+    frame=requestAnimationFrame(tick);
+    return ()=>cancelAnimationFrame(frame);
   }, [target, duration]);
-  return <>{val.toLocaleString()}</>;
+  return <>{target==null ? "—" : (val ?? 0).toLocaleString()}</>;
 }
 
 function PulseDot({ color=C.cyan }) {
@@ -160,29 +155,37 @@ const TABS = [
 ];
 
 export default function Analytics() {
-  const [s, setS]       = useState({});
-  const [tab, setTab]   = useState("overview");
-  const [live, setLive] = useState({ cpu:42, ram:61, net:12 });
-
-  useEffect(() => { analytics().then(setS).catch(()=>{}); }, []);
+  const [snapshot, setSnapshot] = useState(null);
+  const [health, setHealth] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [tab, setTab] = useState("overview");
 
   useEffect(() => {
-    const tick = setInterval(() => setLive({
-      cpu: Math.max(10,Math.min(95, 42+(Math.random()-0.5)*16)),
-      ram: Math.max(30,Math.min(90, 61+(Math.random()-0.5)*10)),
-      net: Math.max(1, Math.min(80, 12+(Math.random()-0.5)*20)),
-    }), 1800);
-    return () => clearInterval(tick);
-  }, []);
+    let active=true;
+    setLoading(true);
+    Promise.allSettled([Promise.resolve().then(analyticsActivity),Promise.resolve().then(workspaceHealth)]).then(([activityRes,healthRes])=>{
+      if (!active) return;
+      setSnapshot(activityRes.status==="fulfilled"?normalizeActivity(activityRes.value):null);
+      setHealth(healthRes.status==="fulfilled"?normalizeHealth(healthRes.value):null);
+      setLoading(false);
+    });
+    return ()=>{active=false;};
+  }, [refreshVersion]);
 
-  const radarData = RADAR_KEYS.map(k=>({ subject:k, score:Math.round(55+Math.random()*40), fullMark:100 }));
-  const barData = [
-    { name:"Notes",    v:s.notes    ||0, fill:C.yellow },
-    { name:"Tasks",    v:s.tasks    ||0, fill:C.cyan   },
-    { name:"Events",   v:s.events   ||0, fill:C.orange },
-    { name:"Memories", v:s.memories ||0, fill:C.purple },
-    { name:"AI Msgs",  v:s.messages ||0, fill:C.green  },
+  const totals=snapshot?.totals || {};
+  const timeline=snapshot?.days.slice(-14) || [];
+  const radarData=activityShares(snapshot);
+  const barData=[
+    {name:"Notes",v:totals.notes??null,fill:C.yellow},
+    {name:"Tasks",v:totals.tasks??null,fill:C.cyan},
+    {name:"Events",v:totals.events??null,fill:C.orange},
+    {name:"Memories",v:totals.memories??null,fill:C.purple},
+    {name:"Chat messages",v:totals.messages??null,fill:C.green},
   ];
+  const partial=snapshot && (Object.values(snapshot.sources).some(state=>state!=="complete") || Object.values(totals).some(v=>v===null));
+  const dataStatus=loading?"LOADING":!snapshot?"UNAVAILABLE":partial?"PARTIAL":"RECORDED";
+  const activityTotal=snapshot?sumAvailable(timeline.flatMap(row=>[row.notes,row.tasks,row.events,row.memories,row.messages])):null;
 
   return (
     <div className="flex flex-col h-full text-white overflow-hidden" data-testid="analytics-app"
@@ -194,14 +197,19 @@ export default function Analytics() {
           <div>
             <div className="flex items-center gap-2 mb-0.5">
               <PulseDot />
-              <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">// Live Telemetry</span>
+              <span className="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">// Workspace records · UTC</span>
             </div>
             <h2 className="font-heading text-2xl font-black tracking-tight">Analytics</h2>
           </div>
           <div className="flex items-center gap-2 text-[10px] font-mono"
             style={{ color:C.green, background:"rgba(57,255,20,0.08)", border:"1px solid rgba(57,255,20,0.15)", borderRadius:8, padding:"4px 10px" }}>
-            <i className="fa-solid fa-circle text-[7px]" /> LIVE
+            <i className="fa-solid fa-circle text-[7px]" /> <span role="status">{dataStatus}</span>
           </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 mt-1 text-[10px] font-mono text-slate-400">
+          <span>{snapshot ? "As of "+snapshot.asOf.slice(0,16).replace("T"," ")+" UTC · retained records by creation date" : "No verified activity snapshot"}</span>
+          <button onClick={()=>setRefreshVersion(v=>v+1)} disabled={loading} className="text-cyan-300 px-2 py-1 rounded border border-cyan-500/30">Refresh</button>
+          {partial && <span>Unavailable or capped history shown as unknown, not zero.</span>}
         </div>
         <div className="flex gap-1 mt-3 overflow-x-auto">
           {TABS.map(t=>(
@@ -221,18 +229,18 @@ export default function Analytics() {
           {tab==="overview" && (
             <motion.div key="overview" initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-6}} transition={{duration:0.3}} className="space-y-4">
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-                <MetricCard label="Notes"    value={<Counter target={s.notes    ||0}/>} icon="fa-note-sticky" color={C.yellow} delay={0.0}  trend={12}  />
-                <MetricCard label="Tasks"    value={<Counter target={s.tasks    ||0}/>} icon="fa-list-check"  color={C.cyan}   delay={0.05} trend={5}   />
-                <MetricCard label="Events"   value={<Counter target={s.events   ||0}/>} icon="fa-calendar"    color={C.orange} delay={0.1}  trend={-3}  />
-                <MetricCard label="Memories" value={<Counter target={s.memories ||0}/>} icon="fa-brain"       color={C.purple} delay={0.15} trend={22}  />
-                <MetricCard label="AI Msgs"  value={<Counter target={s.messages ||0}/>} icon="fa-message"     color={C.green}  delay={0.2}  trend={18}  />
+                <MetricCard label="Notes"    value={<Counter target={totals.notes ?? null}/>} icon="fa-note-sticky" color={C.yellow} delay={0.0}  trend={activityTrend(snapshot,"notes")}  />
+                <MetricCard label="Tasks"    value={<Counter target={totals.tasks ?? null}/>} icon="fa-list-check"  color={C.cyan}   delay={0.05} trend={activityTrend(snapshot,"tasks")}   />
+                <MetricCard label="Events"   value={<Counter target={totals.events ?? null}/>} icon="fa-calendar"    color={C.orange} delay={0.1}  trend={activityTrend(snapshot,"events")}  />
+                <MetricCard label="Memories" value={<Counter target={totals.memories ?? null}/>} icon="fa-brain"       color={C.purple} delay={0.15} trend={activityTrend(snapshot,"memories")}  />
+                <MetricCard label="Chat messages"  value={<Counter target={totals.messages ?? null}/>} icon="fa-message"     color={C.green}  delay={0.2}  trend={activityTrend(snapshot,"messages")}  />
               </div>
 
               <GlassPanel>
-                <SectionHeader label="// 14-Day Trend" title="Activity Timeline" />
+                <SectionHeader label="// 14 calendar days · UTC" title="Recorded Creation Timeline" />
                 <div className="h-48">
                   <ResponsiveContainer>
-                    <AreaChart data={TIMELINE} margin={{top:4,right:4,bottom:0,left:-22}}>
+                    <AreaChart data={timeline} margin={{top:4,right:4,bottom:0,left:-22}}>
                       <defs>
                         {[["msgs",C.cyan],["tasks",C.green],["notes",C.yellow]].map(([id,c])=>(
                           <linearGradient key={id} id={`g${id}`} x1="0" y1="0" x2="0" y2="1">
@@ -245,7 +253,7 @@ export default function Analytics() {
                       <XAxis dataKey="day" tick={{fill:"#475569",fontSize:8.5,fontFamily:"'JetBrains Mono',monospace"}} axisLine={false} tickLine={false}/>
                       <YAxis tick={{fill:"#475569",fontSize:8.5,fontFamily:"'JetBrains Mono',monospace"}} axisLine={false} tickLine={false}/>
                       <Tooltip content={<CyberTooltip/>}/>
-                      <Area dataKey="messages" name="AI Msgs" stroke={C.cyan}   fill="url(#gmsgs)"  strokeWidth={2} dot={false}/>
+                      <Area dataKey="messages" name="Chat messages" stroke={C.cyan}   fill="url(#gmsgs)"  strokeWidth={2} dot={false}/>
                       <Area dataKey="tasks"    name="Tasks"   stroke={C.green}  fill="url(#gtasks)" strokeWidth={1.5} dot={false}/>
                       <Area dataKey="notes"    name="Notes"   stroke={C.yellow} fill="url(#gnotes)" strokeWidth={1.5} dot={false}/>
                     </AreaChart>
@@ -272,7 +280,7 @@ export default function Analytics() {
                 </GlassPanel>
                 <GlassPanel>
                   <SectionHeader label="// Spatial Map" title="Activity Heatmap" />
-                  <ActivityHeatmap/>
+                  <ActivityHeatmap data={snapshot}/>
                 </GlassPanel>
               </div>
             </motion.div>
@@ -281,15 +289,15 @@ export default function Analytics() {
           {tab==="activity" && (
             <motion.div key="activity" initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-6}} transition={{duration:0.3}} className="space-y-4">
               <GlassPanel>
-                <SectionHeader label="// Live Feed" title="Productivity Timeline" />
+                <SectionHeader label="// Retained records · UTC" title="Activity Timeline" />
                 <div className="h-56">
                   <ResponsiveContainer>
-                    <LineChart data={TIMELINE} margin={{top:4,right:4,bottom:0,left:-22}}>
+                    <LineChart data={timeline} margin={{top:4,right:4,bottom:0,left:-22}}>
                       <CartesianGrid stroke="rgba(255,255,255,0.03)" vertical={false}/>
                       <XAxis dataKey="day" tick={{fill:"#475569",fontSize:8.5,fontFamily:"monospace"}} axisLine={false} tickLine={false}/>
                       <YAxis tick={{fill:"#475569",fontSize:8.5,fontFamily:"monospace"}} axisLine={false} tickLine={false}/>
                       <Tooltip content={<CyberTooltip/>}/>
-                      <Line dataKey="messages" name="AI Msgs" stroke={C.cyan}   strokeWidth={2} dot={false}/>
+                      <Line dataKey="messages" name="Chat messages" stroke={C.cyan}   strokeWidth={2} dot={false}/>
                       <Line dataKey="tasks"    name="Tasks"   stroke={C.green}  strokeWidth={2} dot={false} strokeDasharray="4 2"/>
                       <Line dataKey="notes"    name="Notes"   stroke={C.yellow} strokeWidth={2} dot={false} strokeDasharray="2 3"/>
                       <Line dataKey="memories" name="Memories" stroke={C.purple} strokeWidth={1.5} dot={false}/>
@@ -299,24 +307,24 @@ export default function Analytics() {
               </GlassPanel>
 
               <GlassPanel>
-                <SectionHeader label="// Daily Detail" title="This Week" />
+                <SectionHeader label="// Daily Detail · UTC" title="Last 7 Calendar Days" />
                 <div className="space-y-2">
-                  {TIMELINE.slice(-7).map((d,i)=>(
+                  {timeline.slice(-7).map((d,i)=>(
                     <motion.div key={i} initial={{opacity:0,x:-10}} animate={{opacity:1,x:0}} transition={{delay:i*0.05}} className="flex items-center gap-3">
                       <div className="w-8 text-[10px] font-mono text-slate-500 flex-shrink-0">{d.day}</div>
                       <div className="flex-1 flex gap-1 h-2">
                         {[{v:d.messages,max:60,c:C.cyan},{v:d.tasks,max:20,c:C.green},{v:d.notes,max:12,c:C.yellow}].map((bar,j)=>(
                           <motion.div key={j} className="h-2 rounded-sm"
-                            style={{ background:bar.c, opacity:0.75, flex:1 }}
+                            style={{ background:bar.c, opacity:bar.v==null?0:0.75, flexGrow:bar.v??0, flexBasis:0 }}
                             initial={{scaleX:0}} animate={{scaleX:1}} transition={{delay:0.1+i*0.05+j*0.03, duration:0.6}}/>
                         ))}
                       </div>
-                      <div className="text-[10px] font-mono text-slate-600 w-12 text-right">{d.messages+d.tasks+d.notes} ev</div>
+                      <div className="text-[10px] font-mono text-slate-600 w-12 text-right">{sumAvailable([d.messages,d.tasks,d.notes]) ?? "—"} ev</div>
                     </motion.div>
                   ))}
                 </div>
                 <div className="flex gap-4 mt-3 pt-3" style={{ borderTop:"1px solid rgba(255,255,255,0.05)" }}>
-                  {[["AI Msgs",C.cyan],["Tasks",C.green],["Notes",C.yellow]].map(([l,c])=>(
+                  {[["Chat messages",C.cyan],["Tasks",C.green],["Notes",C.yellow]].map(([l,c])=>(
                     <div key={l} className="flex items-center gap-1.5">
                       <div className="w-2 h-2 rounded-sm" style={{ background:c }}/>
                       <span className="text-[9px] font-mono text-slate-500">{l}</span>
@@ -330,14 +338,14 @@ export default function Analytics() {
           {tab==="performance" && (
             <motion.div key="performance" initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-6}} transition={{duration:0.3}} className="space-y-4">
               <GlassPanel>
-                <SectionHeader label="// Cognitive Profile" title="Performance Radar" />
+                <SectionHeader label="// Measured record mix · 14 UTC days" title="Activity Distribution" />
                 <div className="flex flex-col sm:flex-row items-center gap-6">
                   <div className="h-56 flex-1 w-full">
                     <ResponsiveContainer>
                       <RadarChart data={radarData}>
                         <PolarGrid stroke="rgba(255,255,255,0.06)"/>
                         <PolarAngleAxis dataKey="subject" tick={{fill:"#64748B",fontSize:10,fontFamily:"monospace"}}/>
-                        <Radar name="Score" dataKey="score" stroke={C.cyan} fill={C.cyan} fillOpacity={0.15} strokeWidth={2}/>
+                        <Radar name="Share of recorded creations (%)" dataKey="score" stroke={C.cyan} fill={C.cyan} fillOpacity={0.15} strokeWidth={2}/>
                         <Tooltip contentStyle={{ background:"rgba(4,6,14,0.96)", border:"1px solid rgba(0,240,255,0.2)", borderRadius:8, fontFamily:"monospace", fontSize:11 }}/>
                       </RadarChart>
                     </ResponsiveContainer>
@@ -349,17 +357,17 @@ export default function Analytics() {
               </GlassPanel>
 
               <GlassPanel>
-                <SectionHeader label="// Breakdown" title="Skill Metrics" />
+                <SectionHeader label="// Descriptive mix, not capability or productivity scores" title="Recorded Activity Shares" />
                 <div className="space-y-3">
                   {radarData.map((d,i)=>(
                     <div key={d.subject}>
                       <div className="flex items-center justify-between mb-1">
                         <span className="text-sm font-medium">{d.subject}</span>
-                        <span className="font-mono text-sm" style={{ color:d.score>=80?C.green:d.score>=60?C.cyan:C.yellow }}>{d.score}</span>
+                        <span className="font-mono text-sm" style={{ color:d.score>=80?C.green:d.score>=60?C.cyan:C.yellow }}>{d.score==null?"—":d.score+"%"}</span>
                       </div>
                       <div className="h-1.5 rounded-full overflow-hidden" style={{ background:"rgba(255,255,255,0.05)" }}>
                         <motion.div className="h-full rounded-full"
-                          initial={{width:0}} animate={{width:`${d.score}%`}}
+                          initial={{width:0}} animate={{width:`${d.score??0}%`}}
                           transition={{ delay:0.1+i*0.07, duration:0.9, ease:[0.22,1,0.36,1] }}
                           style={{ background:`linear-gradient(90deg, ${C.cyan}, ${C.green})` }}/>
                       </div>
@@ -374,16 +382,16 @@ export default function Analytics() {
             <motion.div key="telemetry" initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-6}} transition={{duration:0.3}} className="space-y-4">
               <GlassPanel>
                 <div className="flex items-center justify-between mb-4">
-                  <SectionHeader label="// System" title="Live Telemetry"/>
+                  <SectionHeader label="// System" title="Device Telemetry"/>
                   <div className="flex items-center gap-1.5 text-[9px] font-mono" style={{ color:C.green }}>
-                    <PulseDot color={C.green}/> STREAMING
+                    <PulseDot color={C.green}/> {health ? "BACKEND SNAPSHOT" : "UNAVAILABLE"}
                   </div>
                 </div>
                 <div className="grid grid-cols-3 gap-4">
-                  {[{label:"CPU",value:live.cpu,color:C.cyan,icon:"fa-microchip"},{label:"RAM",value:live.ram,color:C.purple,icon:"fa-memory"},{label:"NET",value:live.net,color:C.green,icon:"fa-wifi"}].map(m=>(
+                  {[{label:"CPU",value:null,color:C.cyan,icon:"fa-microchip"},{label:"RAM",value:null,color:C.purple,icon:"fa-memory"},{label:"NET",value:null,color:C.green,icon:"fa-wifi"}].map(m=>(
                     <div key={m.label} className="flex flex-col items-center gap-2">
                       <Gauge value={m.value} color={m.color} label={m.label} size={80}/>
-                      <span className="font-mono text-[10px]" style={{ color:m.color }}>{m.value.toFixed(1)}%</span>
+                      <span className="font-mono text-[10px]" style={{ color:m.color }}>Not measured</span>
                     </div>
                   ))}
                 </div>
@@ -391,10 +399,10 @@ export default function Analytics() {
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 {[
-                  {label:"Uptime",value:"12d 4h",icon:"fa-server",color:C.cyan},
-                  {label:"Processes",value:"34",icon:"fa-circle-nodes",color:C.green},
-                  {label:"DB Queries",value:"1.2k",icon:"fa-database",color:C.yellow},
-                  {label:"API Calls",value:"847",icon:"fa-bolt",color:C.orange},
+                  {label:"Backend status",value:health?.status??"Unavailable",icon:"fa-server",color:C.cyan},
+                  {label:"Database",value:health?.db??"Unavailable",sub:health?.isMock===true?"In-memory mock":health?.isMock===false?"Reported durable backend":undefined,icon:"fa-database",color:C.green},
+                  {label:"DB ping",value:health?.latency==null?"Unavailable":health.latency+" ms",icon:"fa-gauge-high",color:C.yellow},
+                  {label:"Rate limiter",value:health?.limiter??"Unavailable",icon:"fa-bolt",color:C.orange},
                 ].map((s,i)=><MetricCard key={s.label} {...s} delay={i*0.05}/>)}
               </div>
 
@@ -406,8 +414,10 @@ export default function Analytics() {
                   <span className="font-mono text-[9px] uppercase tracking-widest" style={{ color:C.cyan }}>Cortex Insight</span>
                 </div>
                 <p className="text-sm text-slate-300 leading-relaxed">
-                  Your productivity increased <strong style={{ color:C.green }}>+18%</strong> this week. AI message volume is up significantly — 
-                  Cortex is being engaged more frequently. System telemetry is nominal across all nodes.
+                  {activityTotal===null ? "Recorded creation totals are incomplete; no productivity inference is available." :
+                    activityTotal+" retained record creations are listed over the last 14 UTC calendar days. This does not measure productivity, time spent or skills."}
+                  {" "}Device CPU, RAM, network utilisation, uptime and process counts are not measured by this web app.
+                  {health?.time && " Backend sample: "+health.time.slice(0,16).replace("T"," ")+" UTC."}
                 </p>
               </motion.div>
             </motion.div>
