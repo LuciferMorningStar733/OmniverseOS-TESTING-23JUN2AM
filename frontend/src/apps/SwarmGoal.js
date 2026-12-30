@@ -1,18 +1,9 @@
-/**
- * SwarmGoal — P14: Multi-Agent Swarm Goal app.
- *
- * The user types (or pastes from AIChat) a big goal. Four specialized agents
- * run in parallel on the backend (Research, Writer, Scheduler, Planner),
- * streaming their results live. When all complete, a merged synthesis is shown.
- *
- * Opening from AIChat:
- *   AIChat sets localStorage.cortex_swarm_goal, then calls openApp("swarm").
- *   SwarmGoal reads the goal on mount and auto-starts.
- */
+/** Swarm Goal: explicit user-reviewed, bounded advisory drafts, streamed by role. */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { runSwarm } from "../lib/swarmApi";
-import MarkdownRenderer from "../components/MarkdownRenderer";
+import { getAuthToken } from "../lib/api";
+import { takeSwarmGoal } from "../lib/swarmDraft";
 
 // ── Agent definitions (display only — backend owns the actual prompts) ─────
 const AGENT_DEFS = [
@@ -21,36 +12,37 @@ const AGENT_DEFS = [
     icon:  "fa-magnifying-glass",
     color: "#00F0FF",
     label: "Research",
-    desc:  "Gathering context, facts, and relevant background",
+    desc:  "Research questions and sources to verify",
   },
   {
     id:    "Writer",
     icon:  "fa-pen-nib",
     color: "#A855F7",
     label: "Writer",
-    desc:  "Drafting content, messaging, and narrative",
+    desc:  "Draft content for manual review",
   },
   {
     id:    "Scheduler",
     icon:  "fa-calendar-days",
     color: "#FB923C",
     label: "Scheduler",
-    desc:  "Mapping timeline, milestones, and calendar blocks",
+    desc:  "Proposed timeline, not booked calendar events",
   },
   {
     id:    "Planner",
     icon:  "fa-diagram-project",
     color: "#39FF14",
     label: "Planner",
-    desc:  "Breaking down tasks, dependencies, and next steps",
+    desc:  "Proposed steps, dependencies, and decisions",
   },
 ];
 
 // ── Agent status card ──────────────────────────────────────────────────────
 function AgentCard({ def, status, result, expanded, onToggle }) {
-  const isDone    = status === "done";
+  const isDone    = status === "draft";
   const isRunning = status === "running";
   const isIdle    = status === "idle";
+  const statusLabel={unavailable:"No draft available",timeout:"Provider timed out",failed:"Provider request failed",invalid:"Response format unverified",duplicate:"Duplicate draft, not a distinct role",unconfirmed:"No verified response",cancelled:"Cancelled locally"};
 
   return (
     <motion.div
@@ -71,6 +63,8 @@ function AgentCard({ def, status, result, expanded, onToggle }) {
       {/* Header */}
       <button
         onClick={isDone ? onToggle : undefined}
+        aria-expanded={isDone ? expanded : undefined}
+        disabled={!isDone}
         style={{
           width: "100%", display: "flex", alignItems: "center",
           gap: 12, padding: "12px 16px",
@@ -112,7 +106,7 @@ function AgentCard({ def, status, result, expanded, onToggle }) {
             color: isIdle ? "rgba(255,255,255,0.3)" : "#fff",
           }}>
             {def.label}
-            {result?.elapsed_ms && (
+            {result?.elapsed_ms != null && (
               <span style={{ fontSize: 10, color: "rgba(255,255,255,0.25)", marginLeft: 8, fontWeight: 400 }}>
                 {(result.elapsed_ms / 1000).toFixed(1)}s
               </span>
@@ -122,7 +116,7 @@ function AgentCard({ def, status, result, expanded, onToggle }) {
             fontSize: 11, color: "rgba(255,255,255,0.3)",
             fontFamily: "'Outfit', sans-serif", marginTop: 1,
           }}>
-            {isRunning ? "Working…" : isDone ? "Complete" : def.desc}
+            {isRunning ? "Requesting draft…" : isDone ? "Draft ready" : statusLabel[status] || def.desc}
           </div>
         </div>
 
@@ -137,7 +131,7 @@ function AgentCard({ def, status, result, expanded, onToggle }) {
 
       {/* Output (expandable) */}
       <AnimatePresence>
-        {isDone && expanded && result?.output && (
+        {isDone && expanded && result?.text && (
           <motion.div
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
@@ -155,7 +149,7 @@ function AgentCard({ def, status, result, expanded, onToggle }) {
               maxHeight: 260,
               overflowY: "auto",
             }}>
-              <MarkdownRenderer content={result.output} />
+              <div style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{result.text}</div>
             </div>
           </motion.div>
         )}
@@ -166,103 +160,81 @@ function AgentCard({ def, status, result, expanded, onToggle }) {
 
 // ── Main app ───────────────────────────────────────────────────────────────
 export default function SwarmGoal() {
-  const [goal, setGoal]           = useState("");
-  const [running, setRunning]     = useState(false);
-  const [agentStatus, setAgentStatus] = useState({}); // id → "idle"|"running"|"done"
-  const [agentResults, setAgentResults] = useState({}); // id → result object
-  const [synthesis, setSynthesis] = useState("");
-  const [done, setDone]           = useState(false);
-  const [error, setError]         = useState("");
-  const [expanded, setExpanded]   = useState({}); // id → bool
-  const abortRef = useRef(null);
-
-  // Read goal from AIChat pre-fill
-  useEffect(() => {
-    const stored = localStorage.getItem("cortex_swarm_goal");
-    if (stored) {
-      setGoal(stored);
-      localStorage.removeItem("cortex_swarm_goal");
-    }
-  }, []);
-
-  // Auto-start if goal was pre-filled from AIChat
-  const didAutoStart = useRef(false);
-  useEffect(() => {
-    if (goal && !didAutoStart.current && !running && !done) {
-      const stored = sessionStorage.getItem("cortex_swarm_autostart");
-      if (stored) {
-        sessionStorage.removeItem("cortex_swarm_autostart");
-        didAutoStart.current = true;
-        startSwarm(goal);
+  const [goal,setGoal]=useState("");
+  const [running,setRunning]=useState(false);
+  const [agentStatus,setAgentStatus]=useState({});
+  const [agentResults,setAgentResults]=useState({});
+  const [synthesis,setSynthesis]=useState(null);
+  const [done,setDone]=useState(false);
+  const [receipt,setReceipt]=useState(null);
+  const [error,setError]=useState("");
+  const [expanded,setExpanded]=useState({});
+  const mounted=useRef(false),active=useRef(null),scopeRef=useRef(getAuthToken());
+  const invalidate=()=>{active.current?.abort();active.current=null;};
+  const clear=()=>{
+    setRunning(false);setDone(false);setReceipt(null);setSynthesis(null);setError("");
+    setAgentStatus({});setAgentResults({});setExpanded({});
+  };
+  useEffect(()=>{
+    mounted.current=true;
+    const transfer=()=>{
+      if(active.current)return;
+      const draft=takeSwarmGoal();if(draft!==null){clear();setGoal(draft);}
+    };
+    transfer();
+    const auth=()=>{
+      const scope=getAuthToken();if(scope===scopeRef.current)return;
+      invalidate();scopeRef.current=scope;clear();setGoal("");
+    };
+    window.addEventListener("omniverse:auth-changed",auth);
+    window.addEventListener("storage",auth);
+    window.addEventListener("omniverse:swarm-draft",transfer);
+    return ()=>{
+      mounted.current=false;invalidate();
+      window.removeEventListener("omniverse:auth-changed",auth);
+      window.removeEventListener("storage",auth);
+      window.removeEventListener("omniverse:swarm-draft",transfer);
+    };
+  },[]);
+  const startSwarm=useCallback(async goalText=>{
+    const trimmed=goalText?.trim(),scope=scopeRef.current;
+    if(!trimmed||trimmed.length>5000||active.current||!mounted.current||!scope||scope!==getAuthToken())return;
+    const ctrl=new AbortController();active.current=ctrl;
+    const current=()=>mounted.current&&active.current===ctrl&&!ctrl.signal.aborted&&scope===scopeRef.current&&scope===getAuthToken();
+    clear();setRunning(true);setGoal(trimmed);
+    setAgentStatus(Object.fromEntries(AGENT_DEFS.map(a=>[a.id,"running"])));
+    try{
+      const terminal=await runSwarm(trimmed,{
+        onAgent(row){
+          if(!current())return;
+          setAgentStatus(prev=>({...prev,[row.id]:row.status}));
+          setAgentResults(prev=>({...prev,[row.id]:row}));
+          if(row.status==="draft")setExpanded(prev=>Object.values(prev).some(Boolean)?prev:{...prev,[row.id]:true});
+        },
+        onSynthesis(result){if(current())setSynthesis(result);},
+      },ctrl.signal,scope);
+      if(!current())return;
+      setReceipt(terminal);setDone(true);
+    }catch{
+      if(current()){
+        setError("Review interrupted or result receipt could not be verified. Received drafts remain visible; no work is marked executed.");
+        setAgentStatus(prev=>Object.fromEntries(AGENT_DEFS.map(a=>[a.id,prev[a.id]==="running"?"unconfirmed":prev[a.id]])));
+        setDone(true);
       }
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [goal]);
-
-  const startSwarm = useCallback(async (goalText) => {
-    if (!goalText?.trim()) return;
-    abortRef.current?.abort();
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-
-    setRunning(true);
-    setDone(false);
-    setSynthesis("");
-    setError("");
-    setAgentResults({});
-    setExpanded({});
-
-    // All agents start as "running"
-    const initStatus = {};
-    AGENT_DEFS.forEach((a) => { initStatus[a.id] = "running"; });
-    setAgentStatus(initStatus);
-
-    await runSwarm(
-      goalText,
-      {
-        onAgent(agent) {
-          setAgentStatus((prev) => ({ ...prev, [agent.name]: "done" }));
-          setAgentResults((prev) => ({ ...prev, [agent.name]: agent }));
-          // Auto-expand first completed agent
-          setExpanded((prev) => {
-            const anyExpanded = Object.values(prev).some(Boolean);
-            return anyExpanded ? prev : { ...prev, [agent.name]: true };
-          });
-        },
-        onSynthesis(text) {
-          setSynthesis(text);
-        },
-        onDone() {
-          setRunning(false);
-          setDone(true);
-        },
-        onError(err) {
-          setRunning(false);
-          setError(err?.message || "Swarm failed — check connection.");
-        },
-      },
-      ctrl.signal,
-    );
-  }, []);
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    startSwarm(goal);
+    }finally{if(current()){active.current=null;setRunning(false);}}
+  },[]);
+  const handleSubmit=e=>{e.preventDefault();startSwarm(goal);};
+  const cancel=()=>{
+    invalidate();setRunning(false);setDone(true);setReceipt(null);
+    setError("Cancelled locally. Provider requests may still finish; received drafts are not executed tasks.");
+    setAgentStatus(prev=>Object.fromEntries(AGENT_DEFS.map(a=>[a.id,prev[a.id]==="running"?"cancelled":prev[a.id]])));
   };
-
-  const handleReset = () => {
-    abortRef.current?.abort();
-    setRunning(false);
-    setDone(false);
-    setSynthesis("");
-    setError("");
-    setAgentStatus({});
-    setAgentResults({});
-    setExpanded({});
-    didAutoStart.current = false;
+  const handleReset=()=>{
+    invalidate();clear();setGoal(takeSwarmGoal()??"");
   };
-
-  const doneCount = Object.values(agentStatus).filter((s) => s === "done").length;
+  const retry=()=>{invalidate();clear();};
+  const draftCount=Object.values(agentStatus).filter(s=>s==="draft").length;
+  const settledCount=Object.values(agentStatus).filter(s=>!["running","idle","unconfirmed","cancelled"].includes(s)).length;
 
   return (
     <div style={{
@@ -296,12 +268,12 @@ export default function SwarmGoal() {
             Swarm Goal
           </div>
           <div style={{ fontSize: 12, color: "rgba(255,255,255,0.35)" }}>
-            4 AI agents working in parallel
+            4 advisory drafts · no tasks executed
           </div>
         </div>
         {(running || done) && (
           <button
-            onClick={handleReset}
+            onClick={running?cancel:handleReset}
             style={{
               marginLeft: "auto",
               padding: "6px 14px", borderRadius: 8,
@@ -311,7 +283,7 @@ export default function SwarmGoal() {
               cursor: "pointer",
             }}
           >
-            New Goal
+            {running?"Cancel":"New Goal"}
           </button>
         )}
       </div>
@@ -319,11 +291,14 @@ export default function SwarmGoal() {
       {/* ── Goal input ────────────────────────────────────────────────── */}
       {!running && !done && (
         <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{fontSize:12,color:"rgba(255,255,255,0.55)"}}>Review the goal before launching. Drafts do not browse, send messages, book events or execute tasks.</div>
           <textarea
             value={goal}
             onChange={(e) => setGoal(e.target.value)}
             placeholder="Describe a big goal… e.g. 'Prepare me for my product launch next Friday' or 'Research and plan a content strategy for Q3'"
             rows={4}
+            maxLength={5000}
+            aria-label="Swarm goal"
             style={{
               width: "100%", padding: "14px 16px",
               borderRadius: 12, resize: "vertical",
@@ -338,7 +313,7 @@ export default function SwarmGoal() {
           />
           <button
             type="submit"
-            disabled={!goal.trim()}
+            disabled={!goal.trim() || goal.trim().length>5000}
             style={{
               padding: "12px 0", borderRadius: 10,
               background: goal.trim()
@@ -378,7 +353,7 @@ export default function SwarmGoal() {
               background: "rgba(255,255,255,0.07)", overflow: "hidden",
             }}>
               <motion.div
-                animate={{ width: `${(doneCount / AGENT_DEFS.length) * 100}%` }}
+                animate={{ width: `${(settledCount / AGENT_DEFS.length) * 100}%` }}
                 transition={{ duration: 0.5 }}
                 style={{
                   height: "100%",
@@ -388,7 +363,7 @@ export default function SwarmGoal() {
               />
             </div>
             <span style={{ fontSize: 11, color: "rgba(255,255,255,0.35)", whiteSpace: "nowrap" }}>
-              {doneCount}/{AGENT_DEFS.length} agents
+              {`${settledCount}/4 role responses · ${draftCount} drafts`}
             </span>
           </div>
 
@@ -406,9 +381,10 @@ export default function SwarmGoal() {
             ))}
           </div>
 
+          {receipt && <div data-testid="swarm-receipt" role="status" style={{fontSize:12,color:"rgba(255,255,255,0.65)"}}>{receipt.outcome==="complete"?"All four drafts and synthesis received.":receipt.outcome==="partial"?"Partial draft review. Missing results are not completed work.":"No usable drafts returned."}</div>}
           {/* Error */}
           {error && (
-            <div style={{
+            <div role="alert" style={{
               padding: "10px 14px", borderRadius: 10,
               background: "rgba(255,0,60,0.07)",
               border: "1px solid rgba(255,0,60,0.2)",
@@ -420,7 +396,7 @@ export default function SwarmGoal() {
 
           {/* Synthesis */}
           <AnimatePresence>
-            {synthesis && (
+            {synthesis?.status==="draft" && (
               <motion.div
                 initial={{ opacity: 0, y: 16 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -441,18 +417,20 @@ export default function SwarmGoal() {
                     color: "#A855F7", letterSpacing: "0.06em",
                     textTransform: "uppercase",
                   }}>
-                    Synthesis
+                    Proposed synthesis
                   </span>
                 </div>
                 <div style={{
                   fontSize: 13, color: "rgba(255,255,255,0.8)",
                   lineHeight: 1.7,
                 }}>
-                  <MarkdownRenderer content={synthesis} />
+                  <div style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{synthesis.text}</div>
                 </div>
               </motion.div>
             )}
           </AnimatePresence>
+          {synthesis && synthesis.status!=="draft" && <div style={{fontSize:12,color:"#e7b879"}}>{synthesis.status==="not_attempted"?"Synthesis not requested: at least two drafts required.":"Synthesis unavailable; review the individual drafts."}</div>}
+          {done && receipt?.outcome!=="complete" && <button onClick={retry} style={{padding:8,color:"#00F0FF",border:"1px solid #00F0FF44",borderRadius:8}}>Edit and retry goal</button>}
         </>
       )}
     </div>

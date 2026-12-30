@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import * as SelectPrimitive from "@radix-ui/react-select";
-import { aiApi, memoryApi, MODEL_LABELS, PROVIDER_LABELS, getPreferredProvider } from "../lib/api";
+import { aiApi, memoryApi, MODEL_LABELS, PROVIDER_LABELS, getPreferredProvider, getAuthToken } from "../lib/api";
+import { stageSwarmGoal } from "../lib/swarmDraft";
 import { parseActions, executeActions, buildActionSummary } from "../lib/cortexActions";
 import { parseCmdTags, executeCmdCommands } from "../lib/cmdTagParser";
 import { buildCortexSystemPrompt } from "../lib/cortexContext";
@@ -997,6 +998,7 @@ export default function AIChat() {
     if (!rawText.trim()) return;
 
     const text = rawText.trim();
+    const sendScope = getAuthToken();
     // Lock before the first await so double-click / Enter overlap cannot
     // submit the same side effect twice. Regenerate is answer-only.
     const detectedActions = options.replayActions === false ? [] : parseActions(text, sessionCtxRef.current);
@@ -1044,14 +1046,16 @@ export default function AIChat() {
       /\bplan.*\b(launch|presentation|deadline|campaign|sprint|release)\b/i,
       /\b(research|analyze|investigate).*\band.*(plan|write|draft|schedule)\b/i,
     ];
-    if (!detectedActions.length && SWARM_PATTERNS.some((p) => p.test(text))) {
-      localStorage.setItem("cortex_swarm_goal", text);
-      sessionStorage.setItem("cortex_swarm_autostart", "1");
+    if (options.replayActions !== false && !detectedActions.length && SWARM_PATTERNS.some((p) => p.test(text))) {
+      if (!stageSwarmGoal(text, sendScope)) {
+        toast.error("Swarm goal not staged. Check your session or shorten the goal to 5000 characters.");
+        return;
+      }
       setInput("");
       setMessages((prev) => [
         ...prev,
         { role: "user",      content: text, ts: Date.now() },
-        { role: "assistant", content: "Launching Swarm — 4 specialized agents are spinning up to tackle this in parallel. Track their live progress in the Swarm Goal panel.", ts: Date.now() },
+        { role: "assistant", content: "Swarm goal prepared for review. Select Launch Swarm to request four advisory drafts. No task has been started or executed.", ts: Date.now() },
       ]);
       openApp("swarm");
       return;
