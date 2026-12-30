@@ -727,6 +727,7 @@ export default function AIChat() {
   const reqIdRef  = useRef(0);
   const inputRef  = useRef("");
   const sendRef   = useRef(null);
+  const actionSubmissionRef = useRef(false);
   const micBaseRef = useRef("");
   const micInputSnapshotRef = useRef("");
 
@@ -990,11 +991,17 @@ export default function AIChat() {
     };
   }, []);
 
-  const send = useCallback(async (forcedText) => {
+  const send = useCallback(async (forcedText, options = {}) => {
     const rawText = typeof forcedText === "string" ? forcedText : input;
     if (!rawText.trim()) return;
 
     const text = rawText.trim();
+    // Lock before the first await so double-click / Enter overlap cannot
+    // submit the same side effect twice. Regenerate is answer-only.
+    const detectedActions = options.replayActions === false ? [] : parseActions(text, sessionCtxRef.current);
+    if (detectedActions.length && actionSubmissionRef.current) return;
+    if (detectedActions.length) actionSubmissionRef.current = true;
+    try {
 
     // Single AbortController for this send() call. Declared here — before the
     // Debate Mode branch below — because that branch reads `ctrl` inside a
@@ -1036,7 +1043,7 @@ export default function AIChat() {
       /\bplan.*\b(launch|presentation|deadline|campaign|sprint|release)\b/i,
       /\b(research|analyze|investigate).*\band.*(plan|write|draft|schedule)\b/i,
     ];
-    if (SWARM_PATTERNS.some((p) => p.test(text))) {
+    if (!detectedActions.length && SWARM_PATTERNS.some((p) => p.test(text))) {
       localStorage.setItem("cortex_swarm_goal", text);
       sessionStorage.setItem("cortex_swarm_autostart", "1");
       setInput("");
@@ -1157,7 +1164,7 @@ export default function AIChat() {
     // ── Ambiguity detection — runs before any LLM call ──────────────────────
     // Uses current conversation history to auto-resolve when context is clear.
     const ambiguityResult = detectAmbiguity(text, messagesRef.current);
-    if (ambiguityResult.needs_clarification) {
+    if (!detectedActions.length && ambiguityResult.needs_clarification) {
       setPendingMessage(text);
       setClarification(ambiguityResult);
       setInput("");
@@ -1169,7 +1176,6 @@ export default function AIChat() {
     setStreamStatus(null);
     const myReqId = ++reqIdRef.current;
 
-    const detectedActions = parseActions(text, sessionCtxRef.current);
     let actionResults = [];
     if (detectedActions.length > 0) {
       actionResults = await executeActions(detectedActions, {
@@ -1190,9 +1196,10 @@ export default function AIChat() {
     }));
 
     const actionSummary = buildActionSummary(actionResults);
-    const messageForAI  = actionSummary
-      ? `${text}\n\n[OS: ${actionSummary}. Briefly acknowledge in your own voice — natural, not robotic.]`
-      : text;
+    const messageForAI = text;
+    const failedActions = actionResults.length
+      ? actionResults.filter(r => !r.success).map(r => r.action.label || r.action.type)
+      : detectedActions.map(a => a.label || a.type);
 
     const msgTs = Date.now();
     setMessages((prev) => [
@@ -1227,6 +1234,14 @@ export default function AIChat() {
             windows: windowsRef.current,
             activeId: activeIdRef.current,
           });
+
+      if (detectedActions.length || options.replayActions === false) {
+        systemPrompt += "\n\nOS action receipt (not a user message): " + JSON.stringify({
+          confirmed: actionSummary || null,
+          unconfirmed: failedActions,
+          answerOnly: options.replayActions === false,
+        }) + "\nOnly acknowledge confirmed actions as completed. Do not claim other actions ran. Do not emit another command for this request.";
+      }
 
       // Inject relevant memories into system prompt (unless the user
       // disabled the "memory" chip).
@@ -1324,7 +1339,7 @@ export default function AIChat() {
             return copy;
           });
           // Execute the OS commands
-          executeCmdCommands(commands, {
+          if (!detectedActions.length && options.replayActions !== false) executeCmdCommands(commands, {
             openApp,
             closeWindow,
             focusWindow,
@@ -1403,6 +1418,9 @@ export default function AIChat() {
           setTimeout(() => { if (mountedRef.current) startMicRef.current?.(); }, 600);
         }
       }
+    }
+    } finally {
+      if (detectedActions.length) actionSubmissionRef.current = false;
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [input, model]);
@@ -1859,7 +1877,7 @@ export default function AIChat() {
                 <span>
                   {m.content || "Cortex encountered an error."}
                   <button
-                    onClick={() => sendRef.current?.(messages[i - 1]?.content || "")}
+                    onClick={() => sendRef.current?.(messages[i - 1]?.content || "", { replayActions: false })}
                     style={{
                       display: "inline-flex", alignItems: "center", gap: 4,
                       marginLeft: 8, fontSize: 10, fontFamily: "'JetBrains Mono', monospace",
@@ -1940,7 +1958,7 @@ export default function AIChat() {
                       <RegenerateButton
                         onRegenerate={() => {
                           const prevUserMsg = messages.slice(0, i).reverse().find(x => x.role === "user");
-                          if (prevUserMsg?.content) sendRef.current?.(prevUserMsg.content);
+                          if (prevUserMsg?.content) sendRef.current?.(prevUserMsg.content, { replayActions: false });
                         }}
                       />
                       <CopyButton text={parseCmdTags(m.content).clean} />

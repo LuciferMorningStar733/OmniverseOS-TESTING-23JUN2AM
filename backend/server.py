@@ -5,6 +5,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo.errors import DuplicateKeyError
 from google import genai
 from google.genai import types as genai_types
 import os
@@ -168,6 +169,7 @@ class TaskReq(BaseModel):
     description: str = ""
     status: str = "todo"
     priority: str = "medium"
+    operation_id: Optional[str] = Field(default=None, min_length=36, max_length=36)
 
 class EventReq(BaseModel):
     title: str
@@ -1934,11 +1936,40 @@ async def list_tasks(user=Depends(get_current_user)):
 
 @api.post("/tasks")
 async def create_task(req: TaskReq, user=Depends(get_current_user)):
-    return await create_for_user("tasks", user["id"], req.model_dump())
+    data = req.model_dump(exclude={"operation_id"})
+    if not req.operation_id:
+        return await create_for_user("tasks", user["id"], data)
+    try:
+        operation = str(uuid.UUID(req.operation_id))
+    except ValueError:
+        raise HTTPException(422, "Invalid task operation identifier")
+    # Deterministic MongoDB primary key means concurrent retries of the same
+    # operation can never insert more than one record. Different operations,
+    # even with identical titles, still create independent tasks.
+    uid = user["id"]
+    record_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"omniverse-task:{uid}:{operation}"))
+    stamp = now_iso()
+    document = {"_id": record_id, "id": record_id, "user_id": uid,
+                "created_at": stamp, "updated_at": stamp, **data}
+    try:
+        await db.tasks.update_one(
+            {"_id": record_id, "user_id": uid}, {"$setOnInsert": document}, upsert=True
+        )
+    except DuplicateKeyError:
+        # Another same-operation request may have won the upsert race.
+        pass
+    record = await db.tasks.find_one(
+        {"_id": record_id, "user_id": uid}, {"_id": 0}
+    )
+    if record is None:
+        raise HTTPException(503, "Task creation could not be confirmed")
+    if any(record.get(field) != value for field, value in data.items()):
+        raise HTTPException(409, "Task operation conflicts with an existing record")
+    return record
 
 @api.put("/tasks/{tid}")
 async def update_task(tid: str, req: TaskReq, user=Depends(get_current_user)):
-    return await update_for_user("tasks", user["id"], tid, req.model_dump())
+    return await update_for_user("tasks", user["id"], tid, req.model_dump(exclude={"operation_id"}))
 
 @api.delete("/tasks/{tid}")
 async def delete_task(tid: str, user=Depends(get_current_user)):

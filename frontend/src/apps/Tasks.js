@@ -58,6 +58,8 @@ function TaskCard({ task, cols, onMove, onDelete }) {
         </motion.button>
       </div>
 
+      {task.description && <p className="text-[11px] leading-relaxed break-words text-white/55 mb-2">{task.description}</p>}
+
       {/* Move buttons */}
       <div
         className="flex flex-wrap gap-1.5"
@@ -174,7 +176,12 @@ export default function Tasks() {
       toast.error("Couldn't load tasks — check your connection.");
     });
   }, []);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    const refresh = () => { load(); };
+    window.addEventListener("cortex:tasks-changed", refresh);
+    return () => window.removeEventListener("cortex:tasks-changed", refresh);
+  }, [load]);
 
   const add = async () => {
     if (!newTitle.trim()) return;

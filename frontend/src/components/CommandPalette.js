@@ -185,6 +185,7 @@ export default function CommandPalette() {
   const [recentSearches, setRecentSearches] = useState([]);
   const inputRef                      = useRef(null);
   const selectedRowRef                = useRef(null);
+  const actionInFlightRef             = useRef(false);
 
   // ── Cycle placeholder examples ─────────────────────────────────────────
   useEffect(() => {
@@ -356,16 +357,22 @@ export default function CommandPalette() {
     }
 
     if (p.type === 'cortex_action') {
+      if (actionInFlightRef.current) return;
+      actionInFlightRef.current = true;
       setPaletteOpen(false);
       setQ('');
       const osCtx = { openApp, closeWindow, focusWindow, minimize, windows };
       try {
         const results = await executeActions([p.action], osCtx);
         const summary = buildActionSummary(results);
-        if (summary) {
-          window.dispatchEvent(new CustomEvent('cortex:toast', { detail: { text: summary } }));
-        }
-      } catch {}
+        const failed = results.some(r => !r.success) || !results.length;
+        const receipt = [summary, failed ? "Action not confirmed." : null].filter(Boolean).join(" · ");
+        if (receipt) window.dispatchEvent(new CustomEvent('cortex:toast', { detail: { text: receipt } }));
+      } catch {
+        window.dispatchEvent(new CustomEvent('cortex:toast', { detail: { text: "Action not confirmed." } }));
+      } finally {
+        actionInFlightRef.current = false;
+      }
       return;
     }
 

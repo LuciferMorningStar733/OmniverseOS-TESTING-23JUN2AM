@@ -351,9 +351,56 @@ function extractFromSegment(seg, context = {}) {
   return actions;
 }
 
+// A task title is data, not another instruction. Recognise explicit creation
+// before general command splitting so punctuation, conjunctions and case in
+// the title/description survive, and only one creation is emitted.
+function explicitTaskCreation(text, context) {
+  let rest = text.trim().replace(/^(?:please\s+|cortex[, :]\s*)+/i, "");
+  const actions = [];
+  // An optional explicit app-open command may precede task creation.
+  const prefix = rest.match(/^(?:open|launch|bring up|show me)\s+(?:the\s+)?([a-z ]+?)\s*(?:[,;]\s*|\s+(?:and\s+then|and|then)\s+)(?:please\s+)?/i);
+  if (prefix) {
+    const appId = INTERNAL_APP_MAP[prefix[1].toLowerCase()];
+    if (appId) {
+      actions.push({ type: "open_app", appId, label: prefix[1].toLowerCase() });
+      rest = rest.slice(prefix[0].length).trim();
+    }
+  }
+  const create = rest.match(/^(?:create|new)\s+(?:(?:exactly\s+one|one|a|new|single|harmless|named)\s+)*(?:task|todo|to-do)\s*(?:(?:named|called|titled|with\s+title|title)\s*[:=]?\s*)?(.+)$/i);
+  const add = rest.match(/^add\s+(.+?)\s+to\s+(?:(?:my|the)\s+)?(?:todo|tasks?|to-do|to do|roadmap|task list|omniverseos\s+(?:todo|roadmap|tasks?))(?:\s+list)?\s*[.!]?$/i);
+  if (!create && !add) return null;
+  let titlePart = (create ? create[1] : add[1]).trim();
+  let title = "", description = "";
+  // Accept double, single or typographic quotes; do not split on punctuation
+  // or words inside the quoted value. Refuse ambiguous extra instructions.
+  const quoted = titlePart.match(/^(?:"([^"]+)"|'([^']+)'|“([^”]+)”|‘([^’]+)’)(.*)$/s);
+  if (quoted) {
+    title = (quoted[1] || quoted[2] || quoted[3] || quoted[4]).trim();
+    const tail = quoted[5].trim().replace(/^[,;]\s*/, "");
+    if (tail && !/^[.!]$/.test(tail)) {
+      const d = tail.match(/^(?:with\s+(?:a\s+)?description|description)\s*(?:of\s+|[:=]\s*)?(?:"([^"]*)"|'([^']*)'|“([^”]*)”|‘([^’]*)’)\s*[.!]?$/is);
+      if (!d) return actions; // ambiguous: no unintended creation
+      description = d.slice(1).find(v => v !== undefined) || "";
+    }
+  } else {
+    // Unquoted titles are supported as in the original explicit commands.
+    // A separate description is only recognised when labelled.
+    const d = titlePart.match(/^(.+?)\s+(?:with\s+(?:a\s+)?description|description\s*:)\s*[:=]?\s*(.+)$/is);
+    if (d) { title = d[1].trim(); description = d[2].trim(); }
+    else title = titlePart.replace(/[.!]$/, "").trim();
+    if (/\b(?:and\s+then|then\s+(?:create|delete|open|remove)|and\s+(?:create|delete|remove))\b/i.test(title)) return actions;
+    if (/^(?:"|'|“|‘)/.test(title)) return actions;
+  }
+  if (!title || title.length > 300 || description.length > 4000) return actions;
+  actions.push({type:"add_task",title,description,label:`Task: ${title}`});
+  return actions;
+}
+
 // ── Public: parse full text into ordered action list ──────────────────────
 export function parseActions(text, context = {}) {
   if (!text?.trim()) return [];
+  const explicit = explicitTaskCreation(text, context);
+  if (explicit !== null) return explicit;
 
   // Pronoun resolution using session context
   let resolved = text;
@@ -379,6 +426,8 @@ export function parseActions(text, context = {}) {
   // Deduplicate by serialised key
   const seen = new Set();
   return all.filter(a => {
+    // General language fragments must not create malformed records.
+    if (a.type === "add_task") return false;
     const k = JSON.stringify(a);
     if (seen.has(k)) return false;
     seen.add(k);
@@ -394,7 +443,7 @@ export function buildActionSummary(results) {
   return ok.map(r => {
     const a = r.action;
     switch (a.type) {
-      case "open_app":      return `opened ${a.label || a.appId}`;
+      case "open_app":      return `requested opening ${a.label || a.appId}`;
       case "open_url":      return `navigated to ${a.label || a.url}`;
       case "close_app":     return `closed ${a.label || a.appId}`;
       case "minimize_app":  return `minimized ${a.label || a.appId}`;
@@ -423,8 +472,12 @@ export async function executeActions(actions, osContext = {}) {
 
         // ── Open app ────────────────────────────────────────────────────────
         case "open_app":
-          if (openApp) openApp(action.appId);
-          results.push({ action, success: true });
+          if (!openApp) {
+            results.push({ action, success: false, error: "Window manager unavailable" });
+            break;
+          }
+          openApp(action.appId);
+          results.push({ action, success: true, requested: true });
           break;
 
         // ── Open URL in browser app ──────────────────────────────────────
@@ -476,15 +529,27 @@ export async function executeActions(actions, osContext = {}) {
         }
 
         // ── Add task ─────────────────────────────────────────────────────
-        case "add_task":
-          await crud("tasks").create({
+        case "add_task": {
+          const description = action.description || "";
+          const operation_id = globalThis.crypto?.randomUUID?.();
+          const record = await crud("tasks").create({
+            ...(operation_id ? { operation_id } : {}),
             title: action.title,
             status: "todo",
             priority: "medium",
-            description: "",
+            description,
           });
-          results.push({ action, success: true });
+          if (!record?.id || record.title !== action.title ||
+              (record.description || "") !== description || record.status !== "todo") {
+            results.push({ action, success: false, error: "Task creation not confirmed by the server" });
+            break;
+          }
+          results.push({ action, success: true, recordId: record.id });
+          if (typeof window !== "undefined" && typeof CustomEvent !== "undefined") {
+            window.dispatchEvent(new CustomEvent("cortex:tasks-changed"));
+          }
           break;
+        }
 
         // ── Complete task ────────────────────────────────────────────────
         case "complete_task": {

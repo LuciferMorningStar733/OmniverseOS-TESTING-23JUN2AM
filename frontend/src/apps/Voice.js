@@ -20,7 +20,7 @@ import {
 } from "../lib/streamTTS";
 import { fishSpeak } from "../lib/fishTTS";
 import { speakCortex } from "../lib/cortexTTSManager";
-import { parseActions, executeActions } from "../lib/cortexActions";
+import { parseActions, executeActions, buildActionSummary } from "../lib/cortexActions";
 import { useOS } from "../context/OSContext";
 import { toast } from "sonner";
 import { normalizeTranscript } from "../lib/speechCorrection.js";
@@ -1286,9 +1286,11 @@ export default function Voice() {
       setPhase("thinking");
 
       const detectedActions = parseActions(text);
+      let actionResults = [];
       if (detectedActions.length > 0) {
-        executeActions(detectedActions, { openApp }).catch(() => {});
+        actionResults = await executeActions(detectedActions, { openApp }).catch(() => []);
       }
+      if (!mountedRef.current) return;
 
       abortRef.current?.abort();
       const ctrl = new AbortController();
@@ -1303,6 +1305,14 @@ export default function Voice() {
         try { fetchedMemories = await memoryApi.relevant(text, 5); } catch {}
 
         let systemPrompt = buildVoiceContextPrompt(windowsRef.current, activeIdRef.current);
+        if (detectedActions.length) {
+          systemPrompt += "\n\nOS action receipt: " + JSON.stringify({
+            confirmed: buildActionSummary(actionResults),
+            unconfirmed: actionResults.length
+              ? actionResults.filter(r => !r.success).map(r => r.action.label || r.action.type)
+              : detectedActions.map(a => a.label || a.type),
+          }) + "\nOnly acknowledge confirmed actions as completed; if nothing was confirmed, say so.";
+        }
 
         if (fetchedMemories.length > 0) {
           systemPrompt += "\n\n=== CORTEX LONG-TERM MEMORY ===\n";
@@ -1321,7 +1331,7 @@ export default function Voice() {
 - If you don't know something, say so in one sentence and offer what you can.
 - Avoid filler phrases like "Certainly!", "Of course!", "Great question!" — just answer.
 - Numbers, dates, times: speak them out (twenty-four, not 24; half past three, not 3:30).
-- If given a task like opening an app, confirm briefly: "Done." or "Opening that now."`;
+- For app or task actions, report the actual OS receipt. Never say "Done" if the action was unconfirmed.`;
 
         let fullResponse = "";
         await aiApi.chatStreamResilient(
