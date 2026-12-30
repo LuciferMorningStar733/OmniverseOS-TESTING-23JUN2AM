@@ -1,4 +1,6 @@
-import { crud } from "./api";
+import {getAuthToken,taskBoardApi,calendarBoardApi} from "./api";
+import {normalizeTaskBoard,createReceipt as taskReceipt,moveReceipt,operationId} from "./taskBoardEvidence";
+import {localDateKey,ordinal,validTime,createReceipt as calendarReceipt} from "./calendarEvidence";
 
 // ── URL map ────────────────────────────────────────────────────────────────
 const URL_MAP = {
@@ -154,69 +156,97 @@ const MONTHS = {
   december: 11, dec: 11,
 };
 
-function parseDateString(str) {
-  if (!str) return null;
-  const s = str.toLowerCase().trim();
-  const today = new Date();
-
-  if (s === "today")     return today.toISOString().slice(0, 10);
-  if (s === "yesterday") { const d = new Date(today); d.setDate(d.getDate() - 1); return d.toISOString().slice(0, 10); }
-  if (s === "tomorrow")  { const d = new Date(today); d.setDate(d.getDate() + 1); return d.toISOString().slice(0, 10); }
-  if (s === "next week") { const d = new Date(today); d.setDate(d.getDate() + 7); return d.toISOString().slice(0, 10); }
-  if (s.startsWith("next ")) {
-    const days = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"];
-    const idx = days.indexOf(s.slice(5).trim());
-    if (idx !== -1) {
-      const d = new Date(today);
-      const diff = (idx - d.getDay() + 7) % 7 || 7;
-      d.setDate(d.getDate() + diff);
-      return d.toISOString().slice(0, 10);
-    }
+// Dates are civil days in the user's local calendar, never UTC slices of
+// local midnight. Ambiguous numeric dates and JavaScript rollover are rejected.
+export function parseDateString(str,now=new Date()) {
+  if(typeof str!=="string"||!str.trim()||!Number.isFinite(now.getTime()))return null;
+  const s=str.toLowerCase().trim(),today=localDateKey(now),day=ordinal(today);
+  if(day===null)return null;
+  if(ordinal(s)!==null)return s;
+  const relative={"today":0,"yesterday":-1,"tomorrow":1,"next week":7};
+  let delta=Object.prototype.hasOwnProperty.call(relative,s)?relative[s]:null;
+  if(delta===null&&s.startsWith("next ")){
+    const weekdays=["sunday","monday","tuesday","wednesday","thursday","friday","saturday"];
+    const next=weekdays.indexOf(s.slice(5).trim());
+    if(next>=0)delta=(next-now.getDay()+7)%7||7;
   }
-
-  // "July 12", "July 12th", "12 July", "12th July"
-  const mD = s.match(/([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?/);
-  if (mD && MONTHS[mD[1]] !== undefined) {
-    return new Date(today.getFullYear(), MONTHS[mD[1]], parseInt(mD[2])).toISOString().slice(0, 10);
+  if(delta!==null){
+    const key=new Date((day+delta)*86400000).toISOString().slice(0,10);
+    return ordinal(key)!==null?key:null;
   }
-  const dM = s.match(/(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)/);
-  if (dM && MONTHS[dM[2]] !== undefined) {
-    return new Date(today.getFullYear(), MONTHS[dM[2]], parseInt(dM[1])).toISOString().slice(0, 10);
-  }
+  const mD=s.match(/^([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s+(\d{4}))?$/);
+  const dM=s.match(/^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)(?:\s+(\d{4}))?$/);
+  if(!mD&&!dM)return null;
+  const month=mD?mD[1]:dM[2],date=mD?mD[2]:dM[1],year=(mD||dM)[3]||today.slice(0,4);
+  if(!Object.prototype.hasOwnProperty.call(MONTHS,month))return null;
+  const key=year+"-"+String(MONTHS[month]+1).padStart(2,"0")+"-"+date.padStart(2,"0");
+  return ordinal(key)!==null?key:null;
+}
 
-  const d = new Date(str);
-  if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+export function parseTimeString(str) {
+  if(str===undefined)return "09:00"; // explicitly omitted, not invalid input
+  if(typeof str!=="string")return null;
+  const m=str.toLowerCase().trim().match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/);
+  if(!m)return null;
+  let h=Number(m[1]);const min=Number(m[2]||0);
+  if(min>59||(m[3]?(h<1||h>12):h>23))return null;
+  if(m[3])h=h%12+(m[3]==="pm"?12:0);
+  const value=String(h).padStart(2,"0")+":"+String(min).padStart(2,"0");
+  return validTime(value)?value:null;
+}
+
+const validTitle=(title,max=500)=>typeof title==="string"&&title.length<=max&&!!title.trim();
+function recordTitle(raw){
+  if(typeof raw!=="string")return null;
+  const s=raw.trim();
+  const quoted=s.match(/^(?:"([^"]+)"|'([^']+)'|“([^”]+)”|‘([^’]+)’)\s*[.!]?$/s);
+  if(quoted)return quoted.slice(1).find(v=>v!==undefined).trim();
+  if(/^(?:"|'|“|‘)/.test(s)||/\b(?:and\s+then|then|and)\s+(?:create|add|delete|remove|open|complete|cancel)\b/i.test(s))return null;
+  return s.replace(/[.!]$/,"").trim();
+}
+function explicitRecordCommand(text){
+  let rest=text.trim().replace(/^(?:please\s+|cortex[, :]\s*)+/i,"");
+  const actions=[];
+  const prefix=rest.match(/^(?:open|launch|bring up|show me)\s+(?:the\s+)?([a-z ]+?)\s*(?:[,;]\s*|\s+(?:and\s+then|and|then)\s+)(?:please\s+)?/i);
+  if(prefix&&INTERNAL_APP_MAP[prefix[1].toLowerCase()]){
+    actions.push({type:"open_app",appId:INTERNAL_APP_MAP[prefix[1].toLowerCase()],label:prefix[1].toLowerCase()});
+    rest=rest.slice(prefix[0].length).trim();
+  }
+  const event=rest.match(/^add\s+(.+?)\s+as\s+(.+)$/is);
+  if(event){
+    const dateTime=event[1].match(/^(.+?)\s+at\s+(.+)$/is);
+    const date=parseDateString(dateTime?dateTime[1]:event[1]);
+    const time=parseTimeString(dateTime?dateTime[2]:undefined);
+    const title=recordTitle(event[2]);
+    if(!date||!time||!validTitle(title)){
+      actions.push({type:"invalid_event",label:"Calendar event",reason:!date?"Specify a valid local calendar date.":!time?"Specify a valid time.":"Specify one event title."});
+    }else actions.push({type:"add_event",title,date,time,label:`Event: ${title}`});
+    return actions;
+  }
+  const mark=rest.match(/^(?:mark|set)\s+(?:the\s+)?(?:task\s+)?(.+?)\s+(?:as\s+)?(?:complete|done|finished)[.!]?$/is)
+    ||rest.match(/^(?:complete|finish|check off)\s+(?:the\s+)?(?:task\s+)?(.+)$/is);
+  if(mark){
+    const title=recordTitle(mark[1]);
+    // Do not infer a task from malformed or compound instructions.
+    if(validTitle(title))actions.push({type:"complete_task",title,label:`Done: ${title}`});
+    return actions;
+  }
+  const deletion=rest.match(/^(?:delete|remove|cancel)\s+(?:the\s+)?(task|event)\s+(.+)$/is)
+    ||rest.match(/^(?:delete|remove|cancel)\s+(?:the\s+)?(.+?)\s+from\s+(?:my\s+|the\s+)?(tasks?|todo|roadmap|calendar|schedule|events?)[.!]?$/is);
+  if(deletion){
+    const first=/^(task|event)$/i.test(deletion[1]);
+    const kind=(first?deletion[1]:deletion[2]).toLowerCase();
+    const eventKind=/^(event|events|calendar|schedule)$/.test(kind);
+    const title=recordTitle(first?deletion[2]:deletion[1]);
+    if(validTitle(title))actions.push({type:eventKind?"delete_event":"delete_task",title,label:`Review deletion: ${title}`});
+    return actions;
+  }
   return null;
-}
-
-function parseTimeString(str) {
-  if (!str) return "09:00";
-  const s = str.toLowerCase().replace(/\s+/g, "");
-  const m = s.match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/);
-  if (!m) return "09:00";
-  let h = parseInt(m[1]);
-  const min = m[2] ? parseInt(m[2]) : 0;
-  if (m[3] === "pm" && h < 12) h += 12;
-  else if (m[3] === "am" && h === 12) h = 0;
-  return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
-}
-
-// ── Fuzzy title matching for task/event lookup ─────────────────────────────
-function fuzzyMatch(items, query) {
-  if (!query || !items?.length) return null;
-  const q = query.toLowerCase().trim();
-  return (
-    items.find(i => i.title?.toLowerCase() === q) ||
-    items.find(i => i.title?.toLowerCase().includes(q)) ||
-    items.find(i => q.includes(i.title?.toLowerCase())) ||
-    null
-  );
 }
 
 // ── Extract actions from a single normalised segment ───────────────────────
 function extractFromSegment(seg, context = {}) {
   const s   = seg.toLowerCase().trim();
-  const raw = seg.trim();
   const actions = [];
 
   // Helper: resolve a target string against internal app map or URL map
@@ -289,72 +319,13 @@ function extractFromSegment(seg, context = {}) {
     actions.push({ type: "open_url", url: SEARCH_ENGINES.youtube(pm[1].trim()), label: `Play: ${pm[1]}` });
   }
 
-  // ── ADD CALENDAR EVENT ────────────────────────────────────────────────────
-  // "add tomorrow at 8pm as Watch Family Guy"
-  // "add July 12 as Blackbaud joining"
-  const calWithTime = s.match(/add\s+(.+?)\s+at\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s+as\s+(.+?)(?:\s*$)/);
-  const calPlain    = !calWithTime && s.match(/add\s+(.+?)\s+as\s+(.+?)(?:\s*$)/);
-
-  if (calWithTime) {
-    const date = parseDateString(calWithTime[1].trim());
-    if (date) {
-      const title = calWithTime[3].trim();
-      actions.push({ type: "add_event", title, date, time: parseTimeString(calWithTime[2].trim()), label: `Event: ${title}` });
-    }
-  } else if (calPlain) {
-    const date = parseDateString(calPlain[1].trim());
-    if (date) {
-      const title = calPlain[2].trim();
-      actions.push({ type: "add_event", title, date, time: "09:00", label: `Event: ${title}` });
-    }
-  }
-
-  // ── ADD TASK ──────────────────────────────────────────────────────────────
-  // "add X to my todo list" / "add X to roadmap" etc.
-  const addTaskRe = /add\s+(?:"([^"]+)"|(.+?))\s+to\s+(?:my\s+)?(?:todo|tasks?|to-do|to do|roadmap|task list|omniverseos\s+(?:todo|roadmap|tasks?)|the\s+(?:todo|task|roadmap))(?:\s*$)/;
-  const addTaskM  = s.match(addTaskRe);
-  if (addTaskM && !calWithTime && !calPlain) {
-    const title = (addTaskM[1] || addTaskM[2]).trim();
-    actions.push({ type: "add_task", title, label: `Task: ${title}` });
-  }
-  // "create task X" / "create a new todo X"
-  const createM = s.match(/(?:create|new)\s+(?:a\s+)?(?:new\s+)?(?:task|todo|to-do)\s+(?:"([^"]+)"|(.+?))(?:\s*$)/);
-  if (createM && !addTaskM) {
-    const title = (createM[1] || createM[2]).trim();
-    actions.push({ type: "add_task", title, label: `Task: ${title}` });
-  }
-
-  // ── COMPLETE TASK ─────────────────────────────────────────────────────────
-  // "mark X complete" / "complete X" / "set X as done"
-  const completeM = s.match(/(?:mark|set|complete|finish|check off)\s+(?:"([^"]+)"|(.+?))\s+(?:as\s+)?(?:complete|done|finished)(?:\s*$)/);
-  if (completeM) {
-    const title = (completeM[1] || completeM[2]).trim();
-    actions.push({ type: "complete_task", title, label: `Done: ${title}` });
-  }
-
-  // ── DELETE TASK ───────────────────────────────────────────────────────────
-  const delTaskM = !completeM && s.match(/(?:delete|remove)\s+(?:the\s+)?(?:task\s+)?(?:"([^"]+)"|(.+?))(?:\s+from\s+(?:tasks?|todo|roadmap))?(?:\s*$)/);
-  if (delTaskM && !s.includes("event") && !calWithTime && !calPlain) {
-    const title = (delTaskM[1] || delTaskM[2]).trim();
-    if (title.length > 1) {
-      actions.push({ type: "delete_task", title, label: `Delete task: ${title}` });
-    }
-  }
-
-  // ── DELETE EVENT ──────────────────────────────────────────────────────────
-  const delEventM = s.match(/(?:delete|remove|cancel)\s+(?:the\s+)?(?:event\s+)?(?:"([^"]+)"|(.+?))(?:\s+from\s+(?:calendar|schedule|events?))?(?:\s*$)/);
-  if (delEventM && (s.includes("event") || s.includes("calendar") || s.includes("schedule"))) {
-    const title = (delEventM[1] || delEventM[2]).trim();
-    actions.push({ type: "delete_event", title, label: `Delete event: ${title}` });
-  }
-
   return actions;
 }
 
 // A task title is data, not another instruction. Recognise explicit creation
 // before general command splitting so punctuation, conjunctions and case in
 // the title/description survive, and only one creation is emitted.
-function explicitTaskCreation(text, context) {
+function explicitTaskCreation(text) {
   let rest = text.trim().replace(/^(?:please\s+|cortex[, :]\s*)+/i, "");
   const actions = [];
   // An optional explicit app-open command may precede task creation.
@@ -399,8 +370,10 @@ function explicitTaskCreation(text, context) {
 // ── Public: parse full text into ordered action list ──────────────────────
 export function parseActions(text, context = {}) {
   if (!text?.trim()) return [];
-  const explicit = explicitTaskCreation(text, context);
+  const explicit = explicitTaskCreation(text);
   if (explicit !== null) return explicit;
+  const record = explicitRecordCommand(text);
+  if(record!==null)return record;
 
   // Pronoun resolution using session context
   let resolved = text;
@@ -426,8 +399,6 @@ export function parseActions(text, context = {}) {
   // Deduplicate by serialised key
   const seen = new Set();
   return all.filter(a => {
-    // General language fragments must not create malformed records.
-    if (a.type === "add_task") return false;
     const k = JSON.stringify(a);
     if (seen.has(k)) return false;
     seen.add(k);
@@ -449,10 +420,10 @@ export function buildActionSummary(results) {
       case "minimize_app":  return `minimized ${a.label || a.appId}`;
       case "focus_app":     return `switched to ${a.label || a.appId}`;
       case "add_task":      return `added task "${a.title}"`;
-      case "complete_task": return `marked "${a.title}" as done`;
+      case "complete_task": return r.already ? `"${a.title}" was already done` : `marked "${a.title}" as done`;
       case "delete_task":   return `deleted task "${a.title}"`;
       case "add_event": {
-        const timeStr = a.time && a.time !== "09:00" ? ` at ${a.time}` : "";
+        const timeStr = a.time ? ` at ${a.time}` : "";
         return `added event "${a.title}" on ${a.date}${timeStr}`;
       }
       case "delete_event":  return `deleted event "${a.title}"`;
@@ -462,12 +433,39 @@ export function buildActionSummary(results) {
 }
 
 // ── Public: execute a list of actions ─────────────────────────────────────
+// A chat, voice turn or command palette can overlap. Do not issue another
+// write while a previous workspace batch remains in flight.
+let workspaceRequest=null;
 export async function executeActions(actions, osContext = {}) {
   const { openApp, closeWindow, focusWindow, minimize, windows = [] } = osContext;
   const results = [];
-
+  const scope=getAuthToken(),ctrl=new AbortController();
+  const invalidate=event=>{
+    // A cross-tab A→B→A can queue storage notifications before the current
+    // tab handles them. Treat any observed identity transition as stale,
+    // even when the token has already returned to the original value.
+    const storageChanged=event?.type==="storage"&&
+      (event.key===null||(event.key==="omniverse_token"&&event.oldValue!==event.newValue));
+    if(storageChanged||getAuthToken()!==scope){
+      ctrl.abort();
+      if(workspaceRequest===ctrl)workspaceRequest=null;
+    }
+  };
+  const current=()=>!!scope&&!ctrl.signal.aborted&&getAuthToken()===scope;
+  window.addEventListener("omniverse:auth-changed",invalidate);
+  window.addEventListener("storage",invalidate);
+  const workspaceTypes=new Set(["add_task","complete_task","add_event","delete_task","delete_event"]);
+  const fail=(action,error)=>results.push({action:{...action,label:`${action.label||action.type} — ${error}`},success:false,error});
+  const changed=(name)=>{if(current())window.dispatchEvent(new CustomEvent(`cortex:${name}-changed`));};
+  try {
   for (const action of actions) {
     try {
+      if(workspaceTypes.has(action.type)){
+        if(!scope){fail(action,"Sign in to use workspace actions.");continue;}
+        if(!current()){fail(action,"Workspace changed; action not confirmed.");continue;}
+        if(workspaceRequest&&workspaceRequest!==ctrl){fail(action,"Another workspace action is in progress.");continue;}
+        workspaceRequest=ctrl;
+      }
       switch (action.type) {
 
         // ── Open app ────────────────────────────────────────────────────────
@@ -528,87 +526,66 @@ export async function executeActions(actions, osContext = {}) {
           break;
         }
 
-        // ── Add task ─────────────────────────────────────────────────────
+        // Only exact scoped receipts constitute success. No background retry
+        // or fallback to a generic full-record mutation.
         case "add_task": {
-          const description = action.description || "";
-          const operation_id = globalThis.crypto?.randomUUID?.();
-          const record = await crud("tasks").create({
-            ...(operation_id ? { operation_id } : {}),
-            title: action.title,
-            status: "todo",
-            priority: "medium",
-            description,
-          });
-          if (!record?.id || record.title !== action.title ||
-              (record.description || "") !== description || record.status !== "todo") {
-            results.push({ action, success: false, error: "Task creation not confirmed by the server" });
-            break;
+          const description=action.description??"";
+          if(!validTitle(action.title,300)||typeof description!=="string"||description.length>4000){
+            fail(action,"Invalid task details.");break;
           }
-          results.push({ action, success: true, recordId: record.id });
-          if (typeof window !== "undefined" && typeof CustomEvent !== "undefined") {
-            window.dispatchEvent(new CustomEvent("cortex:tasks-changed"));
-          }
-          break;
+          let id;try{id=operationId();}catch{fail(action,"Secure operation identity unavailable. No request sent.");break;}
+          const data={title:action.title,description,status:"todo",priority:"medium",operation_id:id};
+          const record=await taskBoardApi.create(data,scope,ctrl.signal);
+          if(!current()||!taskReceipt(record,data)){fail(action,"Task save not confirmed. Check Tasks before retrying.");break;}
+          results.push({action,success:true,recordId:record.id});changed("tasks");break;
         }
-
-        // ── Complete task ────────────────────────────────────────────────
         case "complete_task": {
-          const tasks = await crud("tasks").list();
-          const t = fuzzyMatch(tasks, action.title);
-          if (t) {
-            await crud("tasks").update(t.id, { ...t, status: "done" });
-            results.push({ action: { ...action, title: t.title }, success: true });
-          } else {
-            results.push({ action, success: false, error: `Task "${action.title}" not found` });
-          }
-          break;
+          if(!validTitle(action.title)){fail(action,"Specify one exact task title.");break;}
+          const board=normalizeTaskBoard(await taskBoardApi.list(scope,ctrl.signal));
+          if(!current()||!board||board.hasMore||board.invalid>0){fail(action,"Complete task list unavailable. Select it in Tasks.");break;}
+          const matches=board.items.filter(t=>t.title.trim().toLowerCase()===action.title.trim().toLowerCase());
+          if(matches.length!==1){fail(action,matches.length?"Multiple tasks match. Select the exact task in Tasks.":"No exact task found.");break;}
+          const task=matches[0],resolved={...action,title:task.title};
+          if(task.status==="done"){results.push({action:resolved,success:true,already:true,recordId:task.id});break;}
+          if(!task.status_editable||!["todo","doing"].includes(task.status)){fail(action,"Task status needs review in Tasks.");break;}
+          const receipt=await taskBoardApi.move(task.id,{status:"done",expected_status:task.status},scope,ctrl.signal);
+          if(!current()||!moveReceipt(receipt,task.id,"done")){fail(action,"Status change not confirmed. Refresh Tasks.");break;}
+          results.push({action:resolved,success:true,recordId:task.id});changed("tasks");break;
         }
-
-        // ── Delete task ──────────────────────────────────────────────────
-        case "delete_task": {
-          const tasks = await crud("tasks").list();
-          const t = fuzzyMatch(tasks, action.title);
-          if (t) {
-            await crud("tasks").remove(t.id);
-            results.push({ action: { ...action, title: t.title }, success: true });
-          } else {
-            results.push({ action, success: false, error: `Task "${action.title}" not found` });
-          }
-          break;
-        }
-
-        // ── Add event ────────────────────────────────────────────────────
-        case "add_event":
-          await crud("events").create({
-            title: action.title,
-            date:  action.date,
-            time:  action.time || "09:00",
-            color: "#00F0FF",
-            description: "",
-          });
-          results.push({ action, success: true });
-          break;
-
-        // ── Delete event ─────────────────────────────────────────────────
+        case "delete_task":
         case "delete_event": {
-          const events = await crud("events").list();
-          const ev = fuzzyMatch(events, action.title);
-          if (ev) {
-            await crud("events").remove(ev.id);
-            results.push({ action: { ...action, title: ev.title }, success: true });
-          } else {
-            results.push({ action, success: false, error: `Event "${action.title}" not found` });
-          }
+          // Voice/chat do not expose a reliable record-specific confirmation.
+          // Open the appropriate board and leave deletion to its confirmation UI.
+          const target=action.type==="delete_task"?"tasks":"calendar";
+          if(openApp)openApp(target);
+          fail(action,`Select the exact record and confirm deletion in ${target==="tasks"?"Tasks":"Calendar"}. No record was deleted.`);
           break;
+        }
+        case "invalid_event":
+          fail(action,action.reason||"Invalid calendar details.");break;
+        case "add_event": {
+          if(!validTitle(action.title)||ordinal(action.date)===null||!validTime(action.time)){
+            fail(action,"Invalid calendar date, time or title.");break;
+          }
+          let id;try{id=operationId();}catch{fail(action,"Secure operation identity unavailable. No request sent.");break;}
+          const data={title:action.title,date:action.date,time:action.time,color:"#00F0FF",description:"",operation_id:id};
+          const record=await calendarBoardApi.create(data,scope,ctrl.signal);
+          if(!current()||!calendarReceipt(record,data)){fail(action,"Event save not confirmed. Check Calendar before retrying.");break;}
+          results.push({action,success:true,recordId:record.id});changed("calendar");break;
         }
 
         default:
           results.push({ action, success: false, error: `Unknown action type: ${action.type}` });
       }
     } catch (err) {
-      results.push({ action, success: false, error: err.message });
+      if(workspaceTypes.has(action.type))fail(action,"Change not confirmed. Check the relevant board before retrying.");
+      else results.push({action,success:false,error:err.message});
     }
   }
-
+  } finally {
+    if(workspaceRequest===ctrl)workspaceRequest=null;
+    window.removeEventListener("omniverse:auth-changed",invalidate);
+    window.removeEventListener("storage",invalidate);
+  }
   return results;
 }

@@ -238,6 +238,8 @@ const readCalendar=async(scope,signal)=>{
 };
 export default function CalendarApp(){
   const state=useScopedWorkspaceRead(readCalendar);
+  const {refresh}=state;
+  useEffect(()=>{const changed=()=>refresh(true);window.addEventListener("cortex:calendar-changed",changed);return()=>window.removeEventListener("cortex:calendar-changed",changed);},[refresh]);
   return <CalendarWorkspace key={state.scopeVersion} state={state}/>;
 }
 function CalendarWorkspace({state}) {

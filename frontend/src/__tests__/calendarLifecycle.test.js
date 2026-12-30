@@ -75,3 +75,17 @@ test("mismatched deletion receipt cannot report success",async()=>{
  fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button",{name:"Delete event"}));
  await screen.findByRole("alert");expect(screen.queryByText("Calendar change confirmed")).not.toBeInTheDocument();
 });
+
+test("verified Cortex calendar event refresh supersedes an in-flight old snapshot",async()=>{
+ let late;calendarBoardApi.list.mockImplementationOnce(()=>new Promise(r=>late=r));
+ const updated={...item,id:"new",title:"Cortex created"};
+ calendarBoardApi.list.mockResolvedValueOnce(board([updated]));
+ render(<CalendarApp/>);
+ await waitFor(()=>expect(calendarBoardApi.list).toHaveBeenCalledTimes(1));
+ const old=calendarBoardApi.list.mock.calls[0][1];
+ act(()=>window.dispatchEvent(new CustomEvent("cortex:calendar-changed")));
+ await screen.findByRole("button",{name:"Open "+day});expect(screen.getAllByText("Cortex created").length).toBeGreaterThan(0);
+ expect(old.aborted).toBe(true);
+ await act(async()=>late(board([item])));
+ expect(screen.queryByText("Interview")).not.toBeInTheDocument();
+});

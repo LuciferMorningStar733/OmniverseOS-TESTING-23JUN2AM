@@ -366,7 +366,8 @@ export default function CommandPalette() {
         const results = await executeActions([p.action], osCtx);
         const summary = buildActionSummary(results);
         const failed = results.some(r => !r.success) || !results.length;
-        const receipt = [summary, failed ? "Action not confirmed." : null].filter(Boolean).join(" · ");
+        const detail = results.filter(r => !r.success).map(r => r.error).filter(Boolean).join(" ");
+        const receipt = [summary, failed ? (detail || "Action not confirmed.") : null].filter(Boolean).join(" · ");
         if (receipt) window.dispatchEvent(new CustomEvent('cortex:toast', { detail: { text: receipt } }));
       } catch {
         window.dispatchEvent(new CustomEvent('cortex:toast', { detail: { text: "Action not confirmed." } }));
