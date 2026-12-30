@@ -198,3 +198,142 @@ test.each(audioEngines)("%s reentrant cancellation during startup clears complet
   expect(players[0].pause).toHaveBeenCalledTimes(1);expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
   expect(jest.getTimerCount()).toBe(0);
 });
+
+test("browser objectively inactive after actual start reports incomplete once, never ended",()=>{
+  synth.pending=false;synth.paused=false;
+  const onStart=jest.fn(),onEnd=jest.fn(),onError=jest.fn();
+  const owner=speakCortex("Fixture",{voiceEngine:"browser",onStart,onEnd,onError});
+  const u=utterances[0],lateEnd=u.onend,lateError=u.onerror;
+  u.onstart();u.onstart();expect(onStart).toHaveBeenCalledTimes(1);
+  synth.speaking=false;jest.advanceTimersByTime(4999);
+  expect(onError).not.toHaveBeenCalled();expect(onEnd).not.toHaveBeenCalled();
+  jest.advanceTimersByTime(1);
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(onError.mock.calls[0][0].message).toMatch(/Speech is incomplete/);
+  expect(u.onend).toBeNull();expect(u.onboundary).toBeNull();
+  const count=synth.cancel.mock.calls.length;lateEnd();lateError({error:"interrupted"});owner.cancel();
+  expect(synth.cancel).toHaveBeenCalledTimes(count);expect(onError).toHaveBeenCalledTimes(1);
+  expect(onEnd).not.toHaveBeenCalled();expect(global.fetch).not.toHaveBeenCalled();expect(jest.getTimerCount()).toBe(0);
+});
+
+test("browser delayed genuine end wins within inactive grace",()=>{
+  synth.pending=false;synth.paused=false;
+  const onError=jest.fn(),onEnd=jest.fn();
+  speakCortex("Fixture",{voiceEngine:"browser",onError,onEnd});
+  const u=utterances[0];u.onstart();synth.speaking=false;jest.advanceTimersByTime(4000);
+  u.onend();jest.advanceTimersByTime(20000);
+  expect(onEnd).toHaveBeenCalledTimes(1);expect(onError).not.toHaveBeenCalled();expect(jest.getTimerCount()).toBe(0);
+});
+
+test("browser transient idle, pending, paused and boundary progress do not misreport completion",()=>{
+  synth.pending=false;synth.paused=false;
+  const onError=jest.fn(),onEnd=jest.fn(),onBoundary=jest.fn();
+  browserSpeak("Fixture",{onError,onEnd,onBoundary});const u=utterances[0];u.onstart();
+  synth.speaking=false;jest.advanceTimersByTime(3000);
+  synth.speaking=true;jest.advanceTimersByTime(1000);
+  synth.speaking=false;synth.pending=true;jest.advanceTimersByTime(20000);
+  synth.pending=false;synth.paused=true;jest.advanceTimersByTime(20000);
+  synth.paused=false;jest.advanceTimersByTime(3000);u.onboundary({charIndex:4});
+  jest.advanceTimersByTime(3000);expect(onBoundary).toHaveBeenCalledTimes(1);
+  expect(onError).not.toHaveBeenCalled();expect(onEnd).not.toHaveBeenCalled();
+  u.onend();expect(onEnd).toHaveBeenCalledTimes(1);expect(jest.getTimerCount()).toBe(0);
+});
+
+test("browser boundaryless active voice has no artificial duration limit",()=>{
+  synth.pending=false;synth.paused=false;
+  const onError=jest.fn(),onEnd=jest.fn();speakCortex("Fixture",{voiceEngine:"browser",onError,onEnd});
+  utterances[0].onstart();jest.advanceTimersByTime(600000);
+  expect(onError).not.toHaveBeenCalled();expect(onEnd).not.toHaveBeenCalled();
+  utterances[0].onend();expect(onEnd).toHaveBeenCalledTimes(1);expect(jest.getTimerCount()).toBe(0);
+});
+
+test("browser missing native pending property is unknown, not evidence of idle",()=>{
+  synth.speaking=false;delete synth.pending;
+  const onError=jest.fn(),onEnd=jest.fn();const owner=speakCortex("Fixture",{voiceEngine:"browser",onError,onEnd});
+  utterances[0].onstart();jest.advanceTimersByTime(60000);
+  expect(onError).not.toHaveBeenCalled();expect(onEnd).not.toHaveBeenCalled();
+  owner.cancel();expect(jest.getTimerCount()).toBe(0);
+});
+
+test("browser own abort after start silently retires completion and keepalive",()=>{
+  const ua=jest.spyOn(window.navigator,"userAgent","get").mockReturnValue("Chrome");
+  try {
+    synth.pending=false;synth.paused=false;
+    const ctrl=new AbortController(),onError=jest.fn(),onEnd=jest.fn();
+    const cancel=browserSpeak("Fixture",{signal:ctrl.signal,onError,onEnd});
+    utterances[0].onstart();jest.advanceTimersByTime(10000);
+    expect(synth.pause).toHaveBeenCalledTimes(1);expect(synth.resume).toHaveBeenCalledTimes(1);
+    const stale=utterances[0].onend;ctrl.abort();cancel();stale();
+    jest.advanceTimersByTime(60000);
+    expect(synth.pause).toHaveBeenCalledTimes(1);expect(onError).not.toHaveBeenCalled();
+    expect(onEnd).not.toHaveBeenCalled();expect(jest.getTimerCount()).toBe(0);
+  } finally {ua.mockRestore();}
+});
+
+test("Chrome pause reentrancy cannot resume or cancel a newer utterance",()=>{
+  const ua=jest.spyOn(window.navigator,"userAgent","get").mockReturnValue("Chrome");
+  try {
+    synth.pending=false;synth.paused=false;
+    const oldError=jest.fn(),nextEnd=jest.fn();
+    const old=browserSpeak("Old",{onError:oldError});utterances[0].onstart();
+    synth.pause.mockImplementationOnce(()=>{browserSpeak("New",{onEnd:nextEnd});utterances[1].onstart();});
+    jest.advanceTimersByTime(10000);
+    expect(oldError).toHaveBeenCalledTimes(1);expect(synth.resume).not.toHaveBeenCalled();
+    const count=synth.cancel.mock.calls.length;old();
+    expect(synth.cancel).toHaveBeenCalledTimes(count);
+    utterances[1].onend();expect(nextEnd).toHaveBeenCalledTimes(1);expect(jest.getTimerCount()).toBe(0);
+  } finally {ua.mockRestore();}
+});
+
+test("Chrome keepalive skips paused state, retries only when native speaking",()=>{
+  const ua=jest.spyOn(window.navigator,"userAgent","get").mockReturnValue("Chrome");
+  try{
+    synth.pending=false;synth.paused=true;
+    const onError=jest.fn(),onEnd=jest.fn();
+    browserSpeak("Fixture",{onError,onEnd});utterances[0].onstart();jest.advanceTimersByTime(10000);
+    expect(synth.pause).not.toHaveBeenCalled();
+    synth.paused=false;synth.speaking=false;synth.pending=true;jest.advanceTimersByTime(10000);
+    expect(synth.resume).not.toHaveBeenCalled();
+    synth.speaking=true;synth.pending=false;jest.advanceTimersByTime(10000);
+    expect(synth.pause).toHaveBeenCalledTimes(1);expect(synth.resume).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();utterances[0].onend();
+    expect(onEnd).toHaveBeenCalledTimes(1);expect(jest.getTimerCount()).toBe(0);
+  }finally{ua.mockRestore();}
+});
+
+test("browser reentrant manager cancel on start clears newly started timers",()=>{
+  const ua=jest.spyOn(window.navigator,"userAgent","get").mockReturnValue("Chrome");
+  try{
+    let owner;const onEnd=jest.fn(),onError=jest.fn();
+    owner=speakCortex("Fixture",{voiceEngine:"browser",onStart:()=>owner.cancel(),onEnd,onError});
+    const u=utterances[0],late=u.onend;u.onstart();late();jest.advanceTimersByTime(60000);
+    expect(onEnd).not.toHaveBeenCalled();expect(onError).not.toHaveBeenCalled();
+    expect(synth.pause).not.toHaveBeenCalled();expect(jest.getTimerCount()).toBe(0);
+  }finally{ua.mockRestore();}
+});
+
+test("Chrome keepalive failure is terminal and does not trigger another engine",()=>{
+  const ua=jest.spyOn(window.navigator,"userAgent","get").mockReturnValue("Chrome");
+  try{
+    synth.pending=false;synth.paused=false;synth.pause.mockImplementation(()=>{throw new Error("fixture private error");});
+    const onError=jest.fn(),onEnd=jest.fn();
+    speakCortex("Fixture",{voiceEngine:"browser",onError,onEnd});utterances[0].onstart();
+    jest.advanceTimersByTime(10000);expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][0].message).toMatch(/Speech is incomplete/);
+    expect(onError.mock.calls[0][0].message).not.toMatch(/private/);
+    expect(onEnd).not.toHaveBeenCalled();expect(synth.resume).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();expect(jest.getTimerCount()).toBe(0);
+  }finally{ua.mockRestore();}
+});
+
+test("actual synchronous browser start/end leaves no delayed watcher",()=>{
+  const ua=jest.spyOn(window.navigator,"userAgent","get").mockReturnValue("Chrome");
+  try{
+    const onStart=jest.fn(),onEnd=jest.fn(),onError=jest.fn();
+    synth.speak.mockImplementationOnce(u=>{utterances.push(u);u.onstart();u.onend();});
+    const owner=speakCortex("Fixture",{voiceEngine:"browser",onStart,onEnd,onError});
+    owner.cancel();jest.advanceTimersByTime(60000);
+    expect(onStart).toHaveBeenCalledTimes(1);expect(onEnd).toHaveBeenCalledTimes(1);expect(onError).not.toHaveBeenCalled();
+    expect(synth.pause).not.toHaveBeenCalled();expect(jest.getTimerCount()).toBe(0);
+  }finally{ua.mockRestore();}
+});

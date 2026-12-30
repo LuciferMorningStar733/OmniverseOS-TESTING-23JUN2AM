@@ -211,11 +211,18 @@ export function browserSpeak(text, {
   if (targetVoice) utterance.voice = targetVoice;
 
   let keepAliveTimer = null;
+  let completionTimer = null;
+  let inactiveSince = null;
+  let started = false;
   let settled = false;
+  const engine = window.speechSynthesis;
   const owns = () => !settled && activeBrowserSpeech === session;
   const release = () => {
     settled = true;
     clearInterval(keepAliveTimer);
+    clearInterval(completionTimer);
+    keepAliveTimer = null;
+    completionTimer = null;
     signal?.removeEventListener("abort", cancel);
     utterance.onstart = null;
     utterance.onend = null;
@@ -229,7 +236,7 @@ export function browserSpeak(text, {
     release();
     // Browser cancel() is global. An old handle must never cancel a
     // newer utterance which has already replaced this one.
-    if (owned) window.speechSynthesis.cancel();
+    if (owned) engine.cancel();
   };
   const session = {
     cancel,
@@ -246,7 +253,48 @@ export function browserSpeak(text, {
   signal?.addEventListener("abort", cancel, { once: true });
   if (signal?.aborted) { cancel(); return cancel; }
 
-  utterance.onstart = () => { if (owns()) onStart?.(); };
+  // Web Speech supplies no trustworthy duration, and some native voices
+  // never emit boundaries. Only sustained, explicitly idle engine state
+  // after a real start can prove a missing terminal event.
+  const failOwned = (code, message) => {
+    if (!owns()) return;
+    release();
+    try { engine.cancel(); } catch {}
+    const error = new Error(message);
+    error.code = code;
+    onError?.(error);
+  };
+  const watchCompletion = () => {
+    if (!owns()) return;
+    if (engine.speaking === false && engine.pending === false && engine.paused !== true) {
+      const now = performance.now();
+      if (inactiveSince === null) inactiveSince = now;
+      else if (now - inactiveSince >= 4000) {
+        failOwned("BROWSER_SPEECH_INACTIVE", "Browser speech stopped without a completion event");
+      }
+    } else {
+      inactiveSince = null;
+    }
+  };
+  utterance.onstart = () => {
+    if (!owns() || started) return;
+    started = true;
+    completionTimer = setInterval(watchCompletion, 1000);
+    const ua = navigator.userAgent || "";
+    if (ua.includes("Chrome") && !ua.includes("Edg")) {
+      keepAliveTimer = setInterval(() => {
+        if (!owns() || engine.speaking !== true || engine.paused === true) return;
+        try {
+          engine.pause();
+          // pause() can synchronously retire this utterance or start another.
+          if (owns()) engine.resume();
+        } catch {
+          failOwned("BROWSER_SPEECH_KEEPALIVE", "Browser speech could not continue");
+        }
+      }, 10000);
+    }
+    onStart?.();
+  };
   utterance.onend = () => {
     if (!owns()) return;
     release();
@@ -257,30 +305,18 @@ export function browserSpeak(text, {
     release();
     onError?.(new Error(`SpeechSynthesis error: ${event?.error || "unknown"}`));
   };
-  if (onBoundary) utterance.onboundary = event => { if (owns()) onBoundary(event); };
+  utterance.onboundary = event => {
+    if (!owns()) return;
+    inactiveSince = null;
+    onBoundary?.(event);
+  };
 
   try {
-    window.speechSynthesis.cancel();
+    engine.cancel();
     if (!owns()) return cancel;
-    window.speechSynthesis.speak(utterance);
-    // A synchronous completion/error may have retired this utterance.
-    const ua = navigator.userAgent || "";
-    if (owns() && ua.includes("Chrome") && !ua.includes("Edg")) {
-      keepAliveTimer = setInterval(() => {
-        if (!owns() || !window.speechSynthesis.speaking) {
-          clearInterval(keepAliveTimer);
-          return;
-        }
-        window.speechSynthesis.pause();
-        window.speechSynthesis.resume();
-      }, 10000);
-    }
-  } catch (error) {
-    if (owns()) {
-      release();
-      window.speechSynthesis.cancel();
-      onError?.(error);
-    }
+    engine.speak(utterance);
+  } catch {
+    if (owns()) failOwned("BROWSER_SPEECH_START", "Browser speech could not start");
   }
 
   return cancel;
