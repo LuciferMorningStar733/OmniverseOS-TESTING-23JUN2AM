@@ -556,6 +556,15 @@ export const crud = (resource) => ({
   remove: (id) => api.delete(`/${resource}/${id}`).then((r) => r.data),
 });
 
+export const imageWorkspaceApi = {
+  status:(scope,signal)=>api.get("/ai/image/workspace/status",{expectedAuthScope:scope,signal}).then(r=>r.data),
+  history:(scope,signal)=>api.get("/ai/image/workspace/history",{expectedAuthScope:scope,signal}).then(r=>r.data),
+  legacyHistory:(scope,signal)=>api.get("/ai/image/history",{expectedAuthScope:scope,signal}).then(r=>r.data),
+  pending:(scope,signal)=>api.get("/ai/image/workspace/pending",{expectedAuthScope:scope,signal}).then(r=>r.data),
+  generate:(data,scope,signal)=>api.post("/ai/image/workspace/generate",data,{expectedAuthScope:scope,signal}).then(r=>r.data),
+  job:(id,scope,signal)=>api.get(`/ai/image/workspace/jobs/${encodeURIComponent(id)}`,{expectedAuthScope:scope,signal}).then(r=>r.data),
+  operation:(id,scope,signal)=>api.get(`/ai/image/workspace/operation/${encodeURIComponent(id)}`,{expectedAuthScope:scope,signal}).then(r=>r.data),
+};
 export const memoryBoardApi = {
   list: (scope,signal) => api.get("/memories/board",{expectedAuthScope:scope,signal}).then(r=>r.data),
   legacyList: (scope,signal) => api.get("/memories",{expectedAuthScope:scope,signal}).then(r=>r.data),

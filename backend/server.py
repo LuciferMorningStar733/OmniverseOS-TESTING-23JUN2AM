@@ -149,7 +149,7 @@ class ChatReq(BaseModel):
     history: list[ChatHistoryMessage] = Field(default=[], max_length=50)
     mode: str = "chat"  # "chat" | "web" | "research"
 
-from local_image_engine import local_image_engine
+from local_image_engine import local_image_engine, ImageJobError
 
 class ImageGenReq(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=MAX_PROMPT_LEN)
@@ -830,30 +830,34 @@ async def ai_providers_history(_user=Depends(get_current_user)):
 @api.get("/ai/image/engine/status")
 async def local_image_engine_status(_user=Depends(get_current_user)):
     """Return local image engine hardware autodetect and setup status."""
-    return local_image_engine.get_status()
+    return await asyncio.to_thread(local_image_engine.get_status)
 
 @api.post("/ai/image/generate")
 async def async_image_generate(req: ImageGenReq, user=Depends(get_current_user)):
     """Enqueue non-blocking asynchronous image generation job."""
     await rate_limit(user["id"])
-    job_id = await local_image_engine.enqueue_generation(
-        prompt=req.prompt,
-        negative_prompt=req.negative_prompt or "",
-        width=req.width or 1024,
-        height=req.height or 1024,
-        steps=req.steps or 4,
-        seed=req.seed,
-        db_instance=db,
-        user_id=user["id"]
-    )
-    return {"generation_id": job_id, "status": "queued"}
+    try:
+        job_id = await local_image_engine.enqueue_generation(
+            prompt=req.prompt, negative_prompt=req.negative_prompt or "",
+            width=req.width if req.width is not None else 1024,
+            height=req.height if req.height is not None else 1024,
+            steps=req.steps if req.steps is not None else 4,
+            seed=req.seed, db_instance=db, user_id=user["id"],engine=req.engine or "local"
+        )
+    except ImageJobError as exc:
+        raise HTTPException(exc.status,str(exc))
+    return {"generation_id":job_id,"status":"queued"}
 
 @api.get("/ai/image/generation/{job_id}")
-async def get_image_generation_status(job_id: str, _user=Depends(get_current_user)):
-    """Return real-time job status for asynchronous image generation."""
-    job = local_image_engine.get_job_status(job_id)
-    if not job:
-        raise HTTPException(404, "Generation job not found")
+async def get_image_generation_status(job_id: str, response: FastAPIResponse, user=Depends(get_current_user)):
+    """Account-scoped existing job status; no unverified external fallback."""
+    response.headers["Cache-Control"]="no-store"
+    job=await local_image_engine.get_job_status(job_id,user["id"],db)
+    if not job:raise HTTPException(404,"Generation job not available")
+    # Existing clients can read legacy flat image fields when a real result
+    # is available, without exposing owner identity or internal job state.
+    if job.get("status")=="completed" and job.get("image"):
+        job={**job,**job["image"]}
     return job
 
 @api.post("/ai/chat/stream")
@@ -2934,6 +2938,7 @@ from routers.task_board import create_task_board_router
 from routers.calendar_board import create_calendar_board_router
 from routers.clipboard_board import create_clipboard_board_router
 from routers.memory_board import create_memory_board_router
+from routers.image_workspace import create_image_workspace_router
 from routers.analytics_activity import create_analytics_activity_router
 from routers.workspace_files import create_workspace_files_router
 
@@ -2944,6 +2949,7 @@ app.include_router(create_task_board_router(db, get_current_user, rate_limit, no
 app.include_router(create_calendar_board_router(db, get_current_user, rate_limit, now_iso), prefix="/api")
 app.include_router(create_clipboard_board_router(db, get_current_user, rate_limit, now_iso), prefix="/api")
 app.include_router(create_memory_board_router(db, get_current_user, rate_limit, now_iso), prefix="/api")
+app.include_router(create_image_workspace_router(db, get_current_user, rate_limit, local_image_engine), prefix="/api")
 app.include_router(create_analytics_activity_router(db, get_current_user, rate_limit), prefix="/api")
 app.include_router(create_workspace_files_router(db, get_current_user, rate_limit), prefix="/api")
 from routers.note_patch import create_note_patch_router
