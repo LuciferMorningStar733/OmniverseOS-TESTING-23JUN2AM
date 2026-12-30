@@ -1,14 +1,11 @@
 import React, { useState, useCallback, useRef, useEffect } from "react";
   import { motion, AnimatePresence } from "framer-motion";
   import { useOS } from "../context/OSContext";
-  import { aiApi } from "../lib/api";
-  import {
-    WALLPAPERS, WALLPAPER_CATEGORIES,
-    getCustomWallpapers, addCustomWallpaper, deleteCustomWallpaper, addAIWallpaper,
-    getFavorites, toggleFavorite, getRecentWallpapers, trackRecentWallpaper,
-    getWallpaperQuality, setWallpaperQuality, getWallpaperMotion, setWallpaperMotion,
-    getAdjacentWallpaperId,
-  } from "../lib/wallpapers";
+  import { getAuthToken, imageWorkspaceApi } from "../lib/api";
+  import { imageSrc, normalizeImageHistory } from "../lib/imageWorkspaceEvidence";
+  import { decodeWallpaper, readWallpaperFile } from "../lib/wallpaperWorkspace";
+  import { WALLPAPERS, WALLPAPER_CATEGORIES, getWallpaperQuality, setWallpaperQuality,
+    getWallpaperMotion, setWallpaperMotion, getAdjacentWallpaperId } from "../lib/wallpapers";
 
   /* ── Category pill ───────────────────────────────────────────────────────── */
   function CatPill({ label, active, onClick }) {
@@ -45,6 +42,8 @@ import React, { useState, useCallback, useRef, useEffect } from "react";
       >
         <motion.button
           onClick={onApply}
+          aria-label={`Apply ${wp.name}`}
+          aria-pressed={active}
           whileHover={{ y: -2, scale: 1.01 }}
           whileTap={{ scale: 0.97 }}
           transition={{ type: "spring", stiffness: 340, damping: 22 }}
@@ -138,6 +137,7 @@ import React, { useState, useCallback, useRef, useEffect } from "react";
             WebkitTapHighlightColor: "transparent",
             transition: "color 0.2s ease",
           }}
+          aria-label={`${isFav?"Remove favorite":"Add to favorites"}: ${wp.name}`}
           title={isFav ? "Remove favorite" : "Add to favorites"}
         >
           <i className={isFav ? "fa-solid fa-star" : "fa-regular fa-star"} />
@@ -157,7 +157,7 @@ import React, { useState, useCallback, useRef, useEffect } from "react";
               display: "flex", alignItems: "center", justifyContent: "center",
               fontSize: 10, zIndex: 2, WebkitTapHighlightColor: "transparent",
             }}
-            title="Delete custom wallpaper"
+            aria-label={`Delete ${wp.name}`} title="Delete custom wallpaper"
           >
             <i className="fa-solid fa-trash-can" />
           </motion.button>
@@ -166,289 +166,177 @@ import React, { useState, useCallback, useRef, useEffect } from "react";
     );
   }
 
-  /* ── AI Generate Tab ────────────────────────────────────────────────────── */
-  function AIGenerateTab({ onApply }) {
-    const [prompt,    setPrompt]    = useState("");
-    const [loading,   setLoading]   = useState(false);
-    const [error,     setError]     = useState(null);
-    const [history,   setHistory]   = useState(() => {
-      try { return JSON.parse(localStorage.getItem("ai_wp_history") || "[]"); } catch { return []; }
-    });
-    const inputRef = useRef(null);
-
-    const generate = useCallback(async () => {
-      const p = prompt.trim();
-      if (!p || loading) return;
-      setLoading(true);
-      setError(null);
-      try {
-        const result = await aiApi.generateWallpaper(
-          `Desktop wallpaper: ${p}. Cyberpunk aesthetic, dark background, ultra-wide 16:9, cinematic, stunning.`
-        );
-        if (!result?.image_b64) throw new Error("No image returned");
-        const wp = addAIWallpaper(p, result.image_b64);
-        const newHistory = [{ prompt: p, dataURL: wp.dataURL, id: wp.id }, ...history].slice(0, 8);
-        setHistory(newHistory);
-        localStorage.setItem("ai_wp_history", JSON.stringify(newHistory));
-        onApply(wp.id);
-        setPrompt("");
-      } catch (err) {
-        const status = err?.response?.status ?? err?.status;
-        if (status === 429) setError("Quota reached — try again in a moment.");
-        else if (status === 400) setError("Prompt blocked by safety filters. Try rephrasing.");
-        else setError("Generation failed. Check your connection and try again.");
-      } finally {
-        setLoading(false);
-      }
-    }, [prompt, loading, history, onApply]);
-
-    return (
-      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        {/* Prompt row */}
-        <div style={{
-          display: "flex", gap: 8,
-          background: "rgba(168,85,247,0.06)",
-          border: "1px solid rgba(168,85,247,0.2)",
-          borderRadius: 14, padding: 10,
-        }}>
-          <div style={{ position: "relative", flex: 1 }}>
-            <i className="fa-solid fa-wand-magic-sparkles" style={{
-              position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)",
-              fontSize: 11, color: "rgba(168,85,247,0.7)", pointerEvents: "none",
-            }} />
-            <input
-              ref={inputRef}
-              type="text"
-              placeholder="Describe your dream wallpaper…"
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); generate(); } }}
-              disabled={loading}
-              style={{
-                width: "100%", height: 38, paddingLeft: 32, paddingRight: 10,
-                background: "transparent", border: "none", outline: "none",
-                color: "#fff", fontSize: 12.5, fontFamily: "'JetBrains Mono', monospace",
-              }}
-            />
-          </div>
-          <motion.button
-            whileTap={{ scale: 0.94 }}
-            onClick={generate}
-            disabled={!prompt.trim() || loading}
-            style={{
-              height: 38, padding: "0 16px", borderRadius: 10, flexShrink: 0,
-              background: loading ? "rgba(168,85,247,0.10)" : "rgba(168,85,247,0.18)",
-              border: "1px solid rgba(168,85,247,0.45)",
-              color: "#A855F7", fontSize: 11.5, fontFamily: "'JetBrains Mono', monospace",
-              cursor: loading ? "not-allowed" : "pointer",
-              display: "flex", alignItems: "center", gap: 6, opacity: (!prompt.trim() && !loading) ? 0.45 : 1,
-              transition: "all 0.18s",
-            }}
-          >
-            {loading ? (
-              <><i className="fa-solid fa-spinner fa-spin" style={{ fontSize: 10 }} />Generating…</>
-            ) : (
-              <><i className="fa-solid fa-sparkles" style={{ fontSize: 10 }} />Generate</>
-            )}
-          </motion.button>
-        </div>
-
-        {/* Generating shimmer */}
-        {loading && (
-          <motion.div
-            initial={{ opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            style={{
-              padding: "16px", borderRadius: 12, textAlign: "center",
-              background: "linear-gradient(135deg, rgba(168,85,247,0.08), rgba(0,240,255,0.04))",
-              border: "1px solid rgba(168,85,247,0.15)",
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "center", gap: 5, marginBottom: 10 }}>
-              {[0,1,2,3].map((i) => (
-                <div key={i} style={{
-                  width: 6, height: 6, borderRadius: "50%",
-                  background: `rgba(168,85,247,${0.4 + i * 0.15})`,
-                  animation: `typingWave 1.2s ease-in-out ${i * 0.15}s infinite`,
-                }} />
-              ))}
-            </div>
-            <div style={{ fontSize: 11, color: "rgba(168,85,247,0.7)", fontFamily: "monospace", letterSpacing: "0.1em" }}>
-              IMAGEN-4 GENERATING…
-            </div>
-            <div style={{ fontSize: 10, color: "rgba(255,255,255,0.3)", marginTop: 4 }}>
-              Crafting your cyberpunk wallpaper
-            </div>
-          </motion.div>
-        )}
-
-        {/* Error */}
-        {error && !loading && (
-          <motion.div
-            initial={{ opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            style={{
-              padding: "10px 14px", borderRadius: 10,
-              background: "rgba(255,0,60,0.06)",
-              border: "1px solid rgba(255,0,60,0.2)",
-              color: "#FF6B7A", fontSize: 11.5, fontFamily: "monospace",
-              display: "flex", gap: 8, alignItems: "center",
-            }}
-          >
-            <i className="fa-solid fa-triangle-exclamation" />{error}
-          </motion.div>
-        )}
-
-        {/* History grid */}
-        {history.length > 0 && (
-          <div>
-            <div style={{ fontSize: 10, fontFamily: "monospace", color: "rgba(255,255,255,0.3)",
-              letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 8 }}>
-              Previously Generated
-            </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              {history.map((item) => (
-                <motion.button
-                  key={item.id}
-                  whileHover={{ y: -2 }} whileTap={{ scale: 0.96 }}
-                  onClick={() => onApply(item.id)}
-                  style={{
-                    aspectRatio: "16/10", borderRadius: 10, overflow: "hidden",
-                    border: "1px solid rgba(168,85,247,0.2)",
-                    cursor: "pointer", position: "relative",
-                    backgroundImage: `url(${item.dataURL})`,
-                    backgroundSize: "cover", backgroundPosition: "center",
-                    WebkitTapHighlightColor: "transparent",
-                  }}
-                >
-                  <div style={{
-                    position: "absolute", inset: "auto 0 0 0",
-                    padding: "10px 7px 5px",
-                    background: "linear-gradient(to top, rgba(0,0,0,0.9), transparent)",
-                    fontSize: 9, color: "rgba(255,255,255,0.65)", fontFamily: "monospace",
-                    textAlign: "left", lineHeight: 1.3,
-                  }}>
-                    {item.prompt.length > 30 ? item.prompt.slice(0, 30) + "…" : item.prompt}
-                  </div>
-                </motion.button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Tip */}
-        {history.length === 0 && !loading && (
-          <div style={{ textAlign: "center", color: "rgba(255,255,255,0.2)", fontSize: 11, fontFamily: "monospace", paddingTop: 8 }}>
-            <i className="fa-solid fa-lightbulb" style={{ color: "rgba(168,85,247,0.4)", marginRight: 6 }} />
-            Try: "neon tokyo cityscape at night" or "deep space nebula aurora"
-          </div>
-        )}
+  /* ── Saved Image Workspace artwork ─────────────────────────────────────── */
+  function Preview({image,onApply,onClose}) {
+    if(!image)return null;
+    return <motion.div initial={{opacity:0,y:4}} animate={{opacity:1,y:0}} style={{padding:10,border:"1px solid rgba(168,85,247,0.35)",borderRadius:12}}>
+      <img src={image.dataURL} alt="Wallpaper preview" style={{width:"100%",aspectRatio:"16/10",objectFit:"cover",borderRadius:8}} />
+      <div style={{fontSize:11,color:"#cbd5e1",margin:"6px 0"}}>{image.name} · {image.width}×{image.height} · cropped to fill the desktop</div>
+      <div style={{display:"flex",gap:8}}>
+        <button className="neon-btn" onClick={onApply}>Save and apply</button>
+        <button className="neon-btn" onClick={onClose}>Discard preview</button>
       </div>
-    );
+    </motion.div>;
+  }
+
+  function AIArtworkTab({ownerReady,storageReady,isCurrent,onApply,openApp}) {
+    const [history,setHistory]=useState(null),[status,setStatus]=useState("loading"),[revision,setRevision]=useState(0);
+    const [preview,setPreview]=useState(null),[message,setMessage]=useState(""),[busy,setBusy]=useState(false);
+    const checking=useRef(null);
+    useEffect(()=>{
+      setHistory(null);setStatus("loading");setPreview(null);setMessage("");
+      if(!ownerReady||!isCurrent()){setStatus("unavailable");return;}
+      const scope=getAuthToken(),ctrl=new AbortController();
+      if(!scope){setStatus("unavailable");return;}
+      const active=()=>!ctrl.signal.aborted&&scope===getAuthToken()&&isCurrent();
+      imageWorkspaceApi.history(scope,ctrl.signal).then(raw=>{
+        if(!active())return;
+        const accepted=normalizeImageHistory(raw);
+        setHistory(accepted);setStatus(accepted?"loaded":"unavailable");
+      }).catch(()=>{if(active())setStatus("unavailable");});
+      const revoke=e=>{if(e.type==="omniverse:auth-changed"||(e.type==="storage"&&(e.key===null||(e.key==="omniverse_token"&&e.oldValue!==e.newValue)))){ctrl.abort();checking.current?.abort();checking.current=null;}};
+      window.addEventListener("omniverse:auth-changed",revoke);window.addEventListener("storage",revoke);
+      return()=>{ctrl.abort();checking.current?.abort();checking.current=null;window.removeEventListener("omniverse:auth-changed",revoke);window.removeEventListener("storage",revoke);};
+    },[ownerReady,isCurrent,revision]);
+    async function select(asset){
+      if(!ownerReady||!storageReady||!isCurrent())return;
+      checking.current?.abort();
+      const ctrl=new AbortController();checking.current=ctrl;
+      setPreview(null);setBusy(true);setMessage("");
+      try{
+        const decoded=await decodeWallpaper(imageSrc(asset),ctrl.signal);
+        if(checking.current!==ctrl||ctrl.signal.aborted||!isCurrent())return;
+        if(decoded.width!==asset.width||decoded.height!==asset.height||decoded.mime!==asset.mime||decoded.byteSize!==asset.byte_size)throw Error("Saved image dimensions or bytes could not be verified.");
+        setPreview({...decoded,name:asset.prompt.trim().slice(0,100),aiGenerated:true});
+      }catch(err){if(checking.current===ctrl&&!ctrl.signal.aborted&&isCurrent())setMessage(err.message||"Image unavailable.");}
+      finally{if(checking.current===ctrl){checking.current=null;if(isCurrent())setBusy(false);}}
+    }
+    const apply=()=>{
+      if(!preview||!isCurrent())return;
+      const result=onApply(preview);
+      if(result.ok){setPreview(null);setMessage("Wallpaper saved and applied on this browser.");}
+      else setMessage(result.message);
+    };
+    return <div style={{display:"flex",flexDirection:"column",gap:14}}>
+      <motion.div initial={{opacity:0,y:4}} animate={{opacity:1,y:0}} style={{
+        padding:12,borderRadius:14,background:"rgba(168,85,247,0.06)",border:"1px solid rgba(168,85,247,0.2)"}}>
+        <div style={{fontSize:12,fontWeight:600,color:"#A855F7"}}>✦ AI artwork from Image Gen</div>
+        <p style={{fontSize:11,color:"#cbd5e1",margin:"6px 0"}}>Generate in Image Gen using its configured server-local runtime, then return here and refresh. No separate cloud generation or automatic wallpaper change.</p>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+          <button className="neon-btn" onClick={()=>openApp("image")}>Open Image Gen</button>
+          <button className="neon-btn" disabled={!ownerReady||busy} onClick={()=>{setBusy(false);setRevision(x=>x+1);}}>Refresh saved images</button>
+        </div>
+      </motion.div>
+      {!storageReady&&<p role="status" style={{fontSize:11,color:"#fcd34d"}}>Custom wallpaper storage unavailable. Built-in scenes remain available.</p>}
+      {status==="loading"&&<p role="status" style={{fontSize:11,color:"#cbd5e1"}}>Checking saved images…</p>}
+      {status==="unavailable"&&<p role="alert" style={{fontSize:11,color:"#fcd34d"}}>Saved image history unavailable. Refresh after checking Image Gen. Older servers require the updated workspace.</p>}
+      {history&&(history.hasMore||history.invalid>0)&&<p role="status" style={{fontSize:11,color:"#fcd34d"}}>Partial history; some images are unavailable.</p>}
+      {history?.items.length===0&&<p style={{fontSize:11,color:"#cbd5e1"}}>{history.hasMore||history.invalid?"No verified image in this partial snapshot.":"No saved images yet."}</p>}
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+        {history?.items.map(asset=><motion.button key={asset.id} whileHover={{y:-2}} whileTap={{scale:0.96}}
+          disabled={!storageReady} onClick={()=>select(asset)} aria-label={`Preview ${asset.prompt}`}
+          style={{aspectRatio:"16/10",borderRadius:10,overflow:"hidden",border:"1px solid rgba(168,85,247,0.2)",background:"#14101d",position:"relative",cursor:"pointer"}}>
+          <img src={imageSrc(asset)} alt="" style={{width:"100%",height:"100%",objectFit:"cover"}}/>
+          <span style={{position:"absolute",inset:"auto 0 0",padding:6,background:"rgba(0,0,0,0.75)",color:"#fff",fontSize:10}}>{asset.prompt.slice(0,45)} · {asset.width}×{asset.height}</span>
+        </motion.button>)}
+      </div>
+      {busy&&<p role="status" style={{fontSize:11,color:"#cbd5e1"}}>Checking image preview…</p>}
+      {message&&<p role="status" style={{fontSize:11,color:"#fcd34d"}}>{message}</p>}
+      <Preview image={preview} onApply={apply} onClose={()=>setPreview(null)}/>
+    </div>;
   }
 
   /* ── Main WallpaperStudio ────────────────────────────────────────────────── */
   export default function WallpaperStudio() {
-    const { wallpaper, setWallpaper } = useOS();
-    const [tab,       setTab]       = useState("browse"); // "browse" | "ai"
-    const [category,  setCategory]  = useState("All");
-    const [search,    setSearch]    = useState("");
-    const [favs,      setFavs]      = useState(() => getFavorites());
-    const [recent,    setRecent]    = useState(() => getRecentWallpapers());
-    const [customs,   setCustoms]   = useState(() => getCustomWallpapers());
-    const [random,    setRandom]    = useState(false);
-    const [motionPref, setMotionPref] = useState(() => getWallpaperMotion());
-    const [quality,   setQuality]   = useState(() => getWallpaperQuality());
-    const fileRef = useRef(null);
+    const os=useOS();
+    return <WallpaperSession key={os.wallpaperScopeVersion} os={os}/>;
+  }
+  function WallpaperSession({os}) {
+    const {wallpaper,setWallpaper,wallpaperState,wallpaperOwnerReady,wallpaperStorageReady,
+      isWallpaperScopeCurrent,mutateWallpaper,openApp}=os;
+    const [tab,setTab]=useState("browse"),[category,setCategory]=useState("All"),[search,setSearch]=useState("");
+    const [random,setRandom]=useState(false),[motionPref,setMotionPref]=useState(()=>getWallpaperMotion()),[quality,setQuality]=useState(()=>getWallpaperQuality());
+    const [preview,setPreview]=useState(null),[message,setMessage]=useState(""),[uploading,setUploading]=useState(false),[deleteId,setDeleteId]=useState(null);
+    const fileRef=useRef(null),upload=useRef(null);
+    const {favorites:favs,recent,customs}=wallpaperState;
+    useEffect(()=>{
+      const revoke=e=>{if(e.type==="omniverse:auth-changed"||(e.type==="storage"&&(e.key===null||(e.key==="omniverse_token"&&e.oldValue!==e.newValue)))){upload.current?.abort();upload.current=null;}};
+      window.addEventListener("omniverse:auth-changed",revoke);window.addEventListener("storage",revoke);
+      return()=>{upload.current?.abort();upload.current=null;window.removeEventListener("omniverse:auth-changed",revoke);window.removeEventListener("storage",revoke);};
+    },[]);
+    const changeTab=next=>{
+      upload.current?.abort();upload.current=null;setUploading(false);setPreview(null);setDeleteId(null);setMessage("");setTab(next);
+    };
+    const applyWallpaper=useCallback(id=>{
+      const r=setWallpaper(id);
+      setMessage(r.message||"");return r;
+    },[setWallpaper]);
+    const saveAndApply=useCallback(image=>{
+      const r=mutateWallpaper({kind:"saveApply",image});
+      if(r.ok){setCategory("Custom");setPreview(null);setMessage("Wallpaper saved and applied on this browser.");}
+      else setMessage(r.message);
+      return r;
+    },[mutateWallpaper]);
 
-    const applyWallpaper = useCallback((id) => {
-      setWallpaper(id);
-      trackRecentWallpaper(id);
-      setRecent(getRecentWallpapers());
-      setCustoms(getCustomWallpapers()); // refresh in case AI-generated
-    }, [setWallpaper]);
-
-    const handlePrev = useCallback(() => {
-      applyWallpaper(getAdjacentWallpaperId(wallpaper, -1));
-    }, [wallpaper, applyWallpaper]);
-
-    const handleNext = useCallback(() => {
-      applyWallpaper(getAdjacentWallpaperId(wallpaper, 1));
-    }, [wallpaper, applyWallpaper]);
-
-    const handleRandom = useCallback(() => {
-      const all = [...WALLPAPERS, ...customs];
-      const next = all[Math.floor(Math.random() * all.length)];
-      if (next) applyWallpaper(next.id);
-    }, [customs, applyWallpaper]);
-
-    const handleToggleMotion = useCallback(() => {
-      const next = motionPref === "playing" ? "paused" : "playing";
-      setMotionPref(next);
-      setWallpaperMotion(next);
-    }, [motionPref]);
-
-    const handleQualityChange = useCallback((q) => {
-      setQuality(q);
-      setWallpaperQuality(q);
-    }, []);
-
-    // Random wallpaper rotation
-    useEffect(() => {
-      if (!random) return;
-      const all = [...WALLPAPERS, ...customs];
-      const interval = setInterval(() => {
-        const next = all[Math.floor(Math.random() * all.length)];
-        applyWallpaper(next.id);
-      }, 5 * 60 * 1000); // every 5 min
-      return () => clearInterval(interval);
-    }, [random, customs, applyWallpaper]);
-
-    const handleFav = useCallback((id) => {
-      setFavs(toggleFavorite(id));
-    }, []);
-
-    const handleUpload = useCallback((e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        const wp = addCustomWallpaper(file.name.replace(/\.[^.]+$/, ""), ev.target.result);
-        setCustoms(getCustomWallpapers());
-        applyWallpaper(wp.id);
-        setCategory("Custom");
-      };
-      reader.readAsDataURL(file);
-      e.target.value = "";
-    }, [applyWallpaper]);
-
-    const handleDeleteCustom = useCallback((id) => {
-      deleteCustomWallpaper(id);
-      setCustoms(getCustomWallpapers());
-      if (wallpaper === id) setWallpaper("neural-core");
-    }, [wallpaper, setWallpaper]);
-
-    // Filter logic
-    const builtInFiltered = (() => {
-      let list = WALLPAPERS;
-      if (category === "Favorites") list = list.filter((w) => favs.includes(w.id));
-      else if (category !== "All" && category !== "Custom") list = list.filter((w) => w.category === category);
-      if (search.trim()) list = list.filter((w) => w.name.toLowerCase().includes(search.toLowerCase()));
-      return list;
-    })();
-
-    const customFiltered = (category === "All" || category === "Custom")
-      ? customs.filter((w) => !search.trim() || w.name.toLowerCase().includes(search.toLowerCase()))
-      : [];
-
-    const allVisible = [...builtInFiltered, ...customFiltered];
+    const handlePrev=useCallback(()=>applyWallpaper(getAdjacentWallpaperId(wallpaper,-1)),[wallpaper,applyWallpaper]);
+    const handleNext=useCallback(()=>applyWallpaper(getAdjacentWallpaperId(wallpaper,1)),[wallpaper,applyWallpaper]);
+    const handleRandom=useCallback(()=>{
+      const all=[...WALLPAPERS,...customs].filter(w=>w.id!==wallpaper);
+      const next=all[Math.floor(Math.random()*all.length)];
+      if(next)applyWallpaper(next.id);
+    },[customs,wallpaper,applyWallpaper]);
+    const handleToggleMotion=useCallback(()=>{
+      const next=motionPref==="playing"?"paused":"playing";
+      if(setWallpaperMotion(next)){setMotionPref(next);setMessage("");}
+      else setMessage("Motion setting could not be saved.");
+    },[motionPref]);
+    const handleQualityChange=useCallback(q=>{
+      if(setWallpaperQuality(q)){setQuality(q);setMessage("");}
+      else setMessage("Quality setting could not be saved.");
+    },[]);
+    useEffect(()=>{
+      if(!random)return;
+      const timer=setInterval(()=>{if(isWallpaperScopeCurrent())handleRandom();},5*60*1000);
+      return()=>clearInterval(timer);
+    },[random,handleRandom,isWallpaperScopeCurrent]);
+    const handleFav=useCallback(id=>{
+      const r=mutateWallpaper({kind:"favorite",id});setMessage(r.message||"");
+    },[mutateWallpaper]);
+    const handleUpload=useCallback(async e=>{
+      const file=e.target.files?.[0];e.target.value="";
+      if(!file||!wallpaperStorageReady||!isWallpaperScopeCurrent())return;
+      upload.current?.abort();const ctrl=new AbortController();upload.current=ctrl;
+      const current=()=>upload.current===ctrl&&!ctrl.signal.aborted&&isWallpaperScopeCurrent();
+      setPreview(null);setUploading(true);setMessage("");
+      try{
+        const data=await readWallpaperFile(file,ctrl.signal);
+        if(!current())return;
+        const image=await decodeWallpaper(data,ctrl.signal);
+        if(!current())return;
+        const name=file.name.replace(/\.[^.]+$/,"").trim().slice(0,100)||"Custom image";
+        setPreview({...image,name,aiGenerated:false});
+      }catch(err){if(current())setMessage(err.message||"File could not be verified.");}
+      finally{if(upload.current===ctrl){upload.current=null;if(isWallpaperScopeCurrent())setUploading(false);}}
+    },[wallpaperStorageReady,isWallpaperScopeCurrent]);
+    const handleDeleteCustom=id=>setDeleteId(id);
+    const confirmDelete=()=>{
+      if(!deleteId||!isWallpaperScopeCurrent())return;
+      const r=mutateWallpaper({kind:"delete",id:deleteId});
+      if(r.ok){setDeleteId(null);setMessage("Custom wallpaper deleted.");}
+      else setMessage(r.message);
+    };
+    const matches=w=>!search.trim()||w.name.toLowerCase().includes(search.toLowerCase());
+    const builtInFiltered=(category==="Custom"?[]:category==="Favorites"?WALLPAPERS.filter(w=>favs.includes(w.id)):
+      category==="All"?WALLPAPERS:WALLPAPERS.filter(w=>w.category===category)).filter(matches);
+    const customFiltered=(category==="All"||category==="Custom"?customs:category==="Favorites"?customs.filter(w=>favs.includes(w.id)):[]).filter(matches);
+    const allVisible=[...builtInFiltered,...customFiltered];
 
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         {/* Tab bar: Browse / AI Generate */}
         <div style={{ display: "flex", gap: 6, marginBottom: -4 }}>
           <button
-            onClick={() => setTab("browse")}
+            onClick={() => changeTab("browse")}
             style={{
               padding: "6px 14px", borderRadius: 8, fontSize: 11,
               fontFamily: "'JetBrains Mono', monospace",
@@ -462,7 +350,7 @@ import React, { useState, useCallback, useRef, useEffect } from "react";
             <i className="fa-solid fa-image" style={{ marginRight: 5, fontSize: 9 }} />Browse
           </button>
           <button
-            onClick={() => setTab("ai")}
+            onClick={() => changeTab("ai")}
             style={{
               padding: "6px 14px", borderRadius: 8, fontSize: 11,
               fontFamily: "'JetBrains Mono', monospace",
@@ -475,7 +363,7 @@ import React, { useState, useCallback, useRef, useEffect } from "react";
             }}
           >
             <i className="fa-solid fa-wand-magic-sparkles" style={{ fontSize: 9 }} />
-            ✦ AI Generate
+            ✦ AI Artwork
             <span style={{ fontSize: 8, padding: "1px 5px", borderRadius: 4,
               background: "rgba(168,85,247,0.2)", color: "#A855F7", fontWeight: 700 }}>
               NEW
@@ -484,11 +372,21 @@ import React, { useState, useCallback, useRef, useEffect } from "react";
         </div>
 
         {/* AI Generate tab */}
-        {tab === "ai" && <AIGenerateTab onApply={applyWallpaper} />}
+        {tab === "ai" && <AIArtworkTab ownerReady={wallpaperOwnerReady} storageReady={wallpaperStorageReady} isCurrent={isWallpaperScopeCurrent} onApply={saveAndApply} openApp={openApp} />}
 
         {/* Browse tab */}
         {tab === "browse" && (
         <>
+        {!wallpaperStorageReady&&<p role="status" style={{fontSize:11,color:"#fcd34d"}}>Account wallpaper storage unavailable. Built-in scenes can still be selected.</p>}
+        <p style={{fontSize:10,color:"#94a3b8"}}>Custom images are organised by signed-in account in this browser, not synced or encrypted. Older unassigned files remain untouched; re-upload the original image if needed.</p>
+        {message&&<p role="status" style={{fontSize:11,color:"#fcd34d"}}>{message}</p>}
+        {uploading&&<p role="status" style={{fontSize:11,color:"#cbd5e1"}}>Checking image preview…</p>}
+        <Preview image={preview} onApply={()=>saveAndApply(preview)} onClose={()=>setPreview(null)}/>
+        {deleteId&&<div role="alertdialog" aria-label="Delete custom wallpaper" style={{padding:12,border:"1px solid #be123c",borderRadius:10}}>
+          <p style={{fontSize:11,color:"#fff"}}>Delete {customs.find(w=>w.id===deleteId)?.name||"this custom wallpaper"} from this browser? If active, the default scenic wallpaper will be selected.</p>
+          <button className="neon-btn" onClick={confirmDelete}>Confirm delete</button>{" "}
+          <button className="neon-btn" onClick={()=>setDeleteId(null)}>Cancel</button>
+        </div>}
         {/* Quick controls toolbar: Prev, Next, Random, Motion, Quality */}
         <div style={{
           display: "flex", alignItems: "center", justifyContent: "space-between",
@@ -568,7 +466,7 @@ import React, { useState, useCallback, useRef, useEffect } from "react";
                     fontFamily: "'JetBrains Mono', monospace", fontWeight: quality === q ? 700 : 400,
                   }}
                 >
-                  {q === "high" ? "4K" : q === "low" ? "Eco" : q}
+                  {q === "low" ? "Eco" : q}
                 </button>
               ))}
             </div>
@@ -602,6 +500,7 @@ import React, { useState, useCallback, useRef, useEffect } from "react";
           <motion.button
             whileTap={{ scale: 0.93 }}
             onClick={() => fileRef.current?.click()}
+            disabled={!wallpaperStorageReady}
             style={{
               height: 34, padding: "0 12px", borderRadius: 10, flexShrink: 0,
               background: "rgba(0,240,255,0.08)", border: "1px solid rgba(0,240,255,0.25)",
@@ -615,7 +514,7 @@ import React, { useState, useCallback, useRef, useEffect } from "react";
           </motion.button>
           <input
             ref={fileRef}
-            type="file" accept=".jpg,.jpeg,.png,.webp" style={{ display: "none" }}
+            type="file" aria-label="Upload custom wallpaper" accept="image/jpeg,image/png,image/webp" style={{ display: "none" }}
             onChange={handleUpload}
           />
 
@@ -623,7 +522,7 @@ import React, { useState, useCallback, useRef, useEffect } from "react";
           <motion.button
             whileTap={{ scale: 0.93 }}
             onClick={() => setRandom((v) => !v)}
-            title="Rotate wallpaper every 5 minutes"
+            aria-pressed={random} title="Rotate wallpaper every 5 minutes while this studio is open"
             style={{
               height: 34, width: 34, borderRadius: 10, flexShrink: 0,
               background: random ? "rgba(252,238,9,0.12)" : "rgba(255,255,255,0.05)",
@@ -665,6 +564,8 @@ import React, { useState, useCallback, useRef, useEffect } from "react";
                 return (
                   <motion.button
                     key={id}
+                    aria-label={`Apply recently used ${wp.name}`}
+                    aria-pressed={active}
                     whileTap={{ scale: 0.94 }}
                     onClick={() => applyWallpaper(id)}
                     style={{
@@ -704,7 +605,7 @@ import React, { useState, useCallback, useRef, useEffect } from "react";
           fontSize: 10, fontFamily: "'JetBrains Mono', monospace",
           color: "rgba(255,255,255,0.3)", letterSpacing: "0.08em",
         }}>
-          {allVisible.length} wallpaper{allVisible.length !== 1 ? "s" : ""} · {random ? "🔀 auto-rotating" : "manual"}
+          {allVisible.length} wallpaper{allVisible.length !== 1 ? "s" : ""} · {random ? "🔀 rotating while studio is open" : "manual"}
         </div>
 
         {/* Grid */}

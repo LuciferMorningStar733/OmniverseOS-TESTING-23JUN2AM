@@ -1,4 +1,4 @@
-import {api,imageWorkspaceApi,setAuthToken} from "../lib/api";
+import {api,authApi,imageWorkspaceApi,setAuthToken} from "../lib/api";
 let original;
 beforeEach(()=>{original=api.defaults.adapter;});
 afterEach(()=>{api.defaults.adapter=original;setAuthToken(null);});
@@ -12,4 +12,12 @@ test("actual scoped image workspace interceptor binds each operation and encodes
  ["get","/ai/image/workspace/pending","Bearer fixture-A"],["post","/ai/image/workspace/generate","Bearer fixture-A"],
  ["get","/ai/image/workspace/jobs/job%20id","Bearer fixture-A"],["get","/ai/image/workspace/operation/operation%20id","Bearer fixture-A"]]);
  setAuthToken("fixture-B");await expect(imageWorkspaceApi.job("job id","fixture-A",ctrl.signal)).rejects.toThrow("session changed");expect(adapter).toHaveBeenCalledTimes(7);
+});
+
+test("authenticated identity read uses the captured scope before the request",async()=>{
+ setAuthToken("fixture-A");const adapter=jest.fn(async config=>({data:{id:"fixture-owner"},status:200,statusText:"OK",headers:{},config}));api.defaults.adapter=adapter;
+ await expect(authApi.me("fixture-A")).resolves.toEqual({id:"fixture-owner"});
+ expect(adapter.mock.calls[0][0]).toMatchObject({url:"/auth/me",headers:expect.objectContaining({Authorization:"Bearer fixture-A"})});
+ setAuthToken("fixture-B");await expect(authApi.me("fixture-A")).rejects.toThrow("session changed");
+ expect(adapter).toHaveBeenCalledTimes(1);
 });

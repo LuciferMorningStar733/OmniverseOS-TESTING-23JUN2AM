@@ -21,7 +21,7 @@ import BrightnessOverlay, { BrightnessFilter } from "./BrightnessOverlay";
 import { useBrightnessContext } from "../context/BrightnessContext";
 import { getApp } from "../lib/apps";
 import { AnimatePresence, motion } from "framer-motion";
-import { getWallpaper } from "../lib/wallpapers";
+import { WALLPAPERS } from "../lib/wallpapers";
 import WallpaperFX from "./WallpaperFX";
 import WidgetCanvas from "../widgets/WidgetCanvas";
 import MobileHomeScreen from "./MobileHomeScreen";
@@ -148,13 +148,13 @@ function AmbientParticles() {
 }
 function Desktop() {
   const {
-    windows, setWindows, setPaletteOpen, paletteOpen, wallpaper, setWallpaper, focusWindow, activeId,
+    windows, setWindows, setPaletteOpen, paletteOpen, wallpaper, setWallpaper, wallpaperAsset, wallpaperScopeVersion, focusWindow, activeId,
     openApp, closeWindow, minimize, updateWindow, toggleMaximize,
     notifOpen, setNotifOpen, pushNotification, clearNotifications, trackUrl,
     notifications, user,
   } = useOS();
   const { isMobile, isTablet, isDesktop, isTouch } = useBreakpoint();
-  const wp = getWallpaper(wallpaper);
+  const wp = wallpaperAsset || WALLPAPERS.find(w=>w.id===wallpaper) || WALLPAPERS[0];
   const [locked, setLocked] = useState(false);
   const [missionOpen, setMissionOpen] = useState(false);
   const [controlCenterOpen, setControlCenterOpen] = useState(false);
@@ -491,7 +491,7 @@ function Desktop() {
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
     >
-      <AnimatePresence mode="wait">
+      <AnimatePresence key={wallpaperScopeVersion} mode="wait">
         <motion.div
           key={wp.id}
           initial={{ opacity: 0 }}

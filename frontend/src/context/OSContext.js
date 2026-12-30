@@ -12,7 +12,7 @@ import {
   setAuthenticatingState,
   setLoggingOutState,
 } from "../lib/api";
-import { DEFAULT_WALLPAPER } from "../lib/wallpapers";
+import { useWallpaperWorkspace } from "../lib/useWallpaperWorkspace";
 import { trackEvent }  from "../lib/activityTimeline";
 import { autoSave }    from "../lib/workspaceSnapshot";
 import { rememberActiveApp, rememberLastUrl, memClear } from "../lib/memoryEngine";
@@ -26,7 +26,6 @@ const OSContext = createContext(null);
 const LS_TOKEN    = "omniverse_token";
 const LS_WINDOWS  = "omniverse_windows";
 const LS_NOTIFS   = "omniverse_notifs";
-const LS_WALLPAPER = "omniverse_wallpaper";
 
 // ─── initial default windows (spatial desktop cascade on desktop, Start screen on mobile) ──
 const isTouchScreen = typeof window !== "undefined" && window.innerWidth < 1024;
@@ -69,13 +68,8 @@ export const OSProvider = ({ children }) => {
   );
 
   // ── wallpaper ───────────────────────────────────────────────────────────────
-  const [wallpaper, setWallpaperState] = useState(
-    () => { try { return localStorage.getItem(LS_WALLPAPER) || DEFAULT_WALLPAPER; } catch { return DEFAULT_WALLPAPER; } }
-  );
-  const setWallpaper = useCallback((id) => {
-    setWallpaperState(id);
-    localStorage.setItem(LS_WALLPAPER, id);
-  }, []);
+  const wallpaperWorkspace=useWallpaperWorkspace();
+  const {captureIdentity,identityTicketCurrent,bindIdentity,wallpaperRevoke}=wallpaperWorkspace;
 
   // ── persistence effects ─────────────────────────────────────────────────────
   useEffect(() => {
@@ -99,6 +93,7 @@ export const OSProvider = ({ children }) => {
     setLoggingOutState(true);
     try {
       setAuthToken(null);
+      wallpaperRevoke();
       cortexScheduler.stop();
       setUser(null);
       setNotifications([]);
@@ -116,7 +111,7 @@ export const OSProvider = ({ children }) => {
     } finally {
       setLoggingOutState(false);
     }
-  }, []);
+  }, [wallpaperRevoke]);
 
   // ── auth init ────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -127,12 +122,15 @@ export const OSProvider = ({ children }) => {
         return;
       }
       setAuthToken(token); // Synchronize Axios headers immediately
+      const wallpaperTicket=captureIdentity();
       try {
-        const me = await authApi.me();
+        const me = await authApi.me(token);
+        if(!identityTicketCurrent(wallpaperTicket))return;
+        bindIdentity(me,wallpaperTicket);
         setUser(me);
       } catch (err) {
         // ONLY invalidate session if server explicitly returns 401 Unauthorized
-        if (err?.response?.status === 401) {
+        if (err?.response?.status === 401 && identityTicketCurrent(wallpaperTicket)) {
           console.warn("[Auth] Stored session invalid (401), resetting token.");
           setAuthToken(null);
           setUser(null);
@@ -145,7 +143,7 @@ export const OSProvider = ({ children }) => {
       }
     };
     init();
-  }, []);
+  }, [captureIdentity,identityTicketCurrent,bindIdentity]);
 
   // ── session expiration listener ──────────────────────────────────────────
   useEffect(() => {
@@ -193,8 +191,10 @@ export const OSProvider = ({ children }) => {
       
       // Synchronously set token in storage & Axios default headers
       setAuthToken(token);
-      
-      const me = res.user ? res.user : await authApi.me();
+      const wallpaperTicket=captureIdentity();
+      const me = res.user ? res.user : await authApi.me(token);
+      if(!identityTicketCurrent(wallpaperTicket))throw new Error("Account changed during sign-in");
+      bindIdentity(me,wallpaperTicket);
       try {
         localStorage.setItem("omniverse_last_user", me?.email || email);
       } catch { /* ignore */ }
@@ -204,7 +204,7 @@ export const OSProvider = ({ children }) => {
     } finally {
       setAuthenticatingState(false);
     }
-  }, []);
+  }, [captureIdentity,identityTicketCurrent,bindIdentity]);
 
   const signup = useCallback(async (email, password, name) => {
     setAuthenticatingState(true);
@@ -214,7 +214,10 @@ export const OSProvider = ({ children }) => {
       if (!token) throw new Error("Signup response did not contain a token");
       
       setAuthToken(token);
-      const me = res.user ? res.user : await authApi.me();
+      const wallpaperTicket=captureIdentity();
+      const me = res.user ? res.user : await authApi.me(token);
+      if(!identityTicketCurrent(wallpaperTicket))throw new Error("Account changed during sign-in");
+      bindIdentity(me,wallpaperTicket);
       try {
         localStorage.setItem("omniverse_last_user", me?.email || email);
       } catch { /* ignore */ }
@@ -224,7 +227,7 @@ export const OSProvider = ({ children }) => {
     } finally {
       setAuthenticatingState(false);
     }
-  }, []);
+  }, [captureIdentity,identityTicketCurrent,bindIdentity]);
 
   // ── window manager ───────────────────────────────────────────────────────────
   const openApp = useCallback((appId) => {
@@ -489,7 +492,10 @@ export const OSProvider = ({ children }) => {
         paletteOpen, setPaletteOpen,
         notifOpen,   setNotifOpen,
         notifications, pushNotification, clearNotifications, dismissNotification,
-        wallpaper, setWallpaper,
+        wallpaper:wallpaperWorkspace.wallpaper,setWallpaper:wallpaperWorkspace.setWallpaper,wallpaperAsset:wallpaperWorkspace.wallpaperAsset,
+        wallpaperState:wallpaperWorkspace.wallpaperState,wallpaperOwnerReady:wallpaperWorkspace.wallpaperOwnerReady,
+        wallpaperStorageReady:wallpaperWorkspace.wallpaperStorageReady,wallpaperScopeVersion:wallpaperWorkspace.wallpaperScopeVersion,
+        isWallpaperScopeCurrent:wallpaperWorkspace.isWallpaperScopeCurrent,mutateWallpaper:wallpaperWorkspace.mutateWallpaper,
         trackUrl,
         // Workspace Restore (Priority 2)
         restoreLastWorkspace, restoreNamedWorkspace, saveCurrentWorkspace, lastWorkspace,

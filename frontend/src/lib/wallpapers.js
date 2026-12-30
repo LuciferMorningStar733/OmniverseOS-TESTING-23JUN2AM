@@ -154,82 +154,6 @@
 
   export const DEFAULT_WALLPAPER = "golden-gate-sunset";
 
-  // ─── Hooks: localStorage persistence ─────────────────────────────────────────
-  const LS_FAVORITES  = "omni_wp_favorites";
-  const LS_RECENT     = "omni_wp_recent";
-  const LS_CUSTOM     = "omni_wp_custom";
-
-  export const getWallpaper = (id) =>
-    WALLPAPERS.find((w) => w.id === id) || getCustomWallpaper(id) || WALLPAPERS[0];
-
-  export const getWallpapersByCategory = (cat) =>
-    cat === "All" ? WALLPAPERS
-    : cat === "Favorites" ? WALLPAPERS.filter((w) => getFavorites().includes(w.id))
-    : cat === "Custom" ? getCustomWallpapers()
-    : WALLPAPERS.filter((w) => w.category === cat);
-
-  // ─── Favorites ────────────────────────────────────────────────────────────────
-  export const getFavorites = () => {
-    try { return JSON.parse(localStorage.getItem(LS_FAVORITES) || "[]"); }
-    catch { return []; }
-  };
-  export const toggleFavorite = (id) => {
-    const favs = getFavorites();
-    const next = favs.includes(id) ? favs.filter((f) => f !== id) : [id, ...favs];
-    localStorage.setItem(LS_FAVORITES, JSON.stringify(next));
-    return next;
-  };
-
-  // ─── Recently used ────────────────────────────────────────────────────────────
-  export const getRecentWallpapers = () => {
-    try { return JSON.parse(localStorage.getItem(LS_RECENT) || "[]"); }
-    catch { return []; }
-  };
-  export const trackRecentWallpaper = (id) => {
-    const recent = getRecentWallpapers().filter((r) => r !== id);
-    const next   = [id, ...recent].slice(0, 8);
-    localStorage.setItem(LS_RECENT, JSON.stringify(next));
-  };
-
-  // ─── Custom wallpapers (user uploaded) ───────────────────────────────────────
-  export const getCustomWallpapers = () => {
-    try { return JSON.parse(localStorage.getItem(LS_CUSTOM) || "[]"); }
-    catch { return []; }
-  };
-  export const addCustomWallpaper = (name, dataURL) => {
-    const existing = getCustomWallpapers();
-    const id = `custom-${Date.now()}`;
-    const wp = { id, name, className: "wp-custom", accent: "#00F0FF", dataURL, category: "Custom", typo: {} };
-    localStorage.setItem(LS_CUSTOM, JSON.stringify([wp, ...existing].slice(0, 20)));
-    return wp;
-  };
-
-  /** Add an AI-generated wallpaper (base64 PNG from Imagen-4) */
-  export const addAIWallpaper = (prompt, image_b64) => {
-    const existing = getCustomWallpapers();
-    const id = `ai-wp-${Date.now()}`;
-    const shortPrompt = prompt.length > 32 ? prompt.slice(0, 32) + "…" : prompt;
-    const wp = {
-      id,
-      name: shortPrompt,
-      className: "wp-custom",
-      accent: "#A855F7",
-      dataURL: `data:image/png;base64,${image_b64}`,
-      category: "Custom",
-      typo: {},
-      aiGenerated: true,
-      prompt,
-    };
-    localStorage.setItem(LS_CUSTOM, JSON.stringify([wp, ...existing].slice(0, 20)));
-    return wp;
-  };
-
-  export const deleteCustomWallpaper = (id) => {
-    const filtered = getCustomWallpapers().filter((w) => w.id !== id);
-    localStorage.setItem(LS_CUSTOM, JSON.stringify(filtered));
-  };
-  export const getCustomWallpaper = (id) => getCustomWallpapers().find((w) => w.id === id);
-
   // ─── Dynamic wallpaper architecture (future-ready) ───────────────────────────
   // Register a dynamic wallpaper resolver: fn(context) => wallpaperId
   // Context: { hour, weather, music }
@@ -256,29 +180,35 @@
   const LS_MOTION  = "omni_wp_motion";  // "playing" | "paused"
 
   export const getWallpaperQuality = () => {
-    try { return localStorage.getItem(LS_QUALITY) || "auto"; } catch { return "auto"; }
+    try { const value=localStorage.getItem(LS_QUALITY); return ["auto","high","medium","low"].includes(value)?value:"auto"; } catch { return "auto"; }
   };
 
   export const setWallpaperQuality = (quality) => {
     try {
+      if(!["auto","high","medium","low"].includes(quality))return false;
       localStorage.setItem(LS_QUALITY, quality);
+      if(localStorage.getItem(LS_QUALITY)!==quality)return false;
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("omni:wallpaper-settings-changed", { detail: { quality } }));
       }
-    } catch {}
+      return true;
+    } catch {return false;}
   };
 
   export const getWallpaperMotion = () => {
-    try { return localStorage.getItem(LS_MOTION) || "playing"; } catch { return "playing"; }
+    try { const value=localStorage.getItem(LS_MOTION); return ["playing","paused"].includes(value)?value:"playing"; } catch { return "playing"; }
   };
 
   export const setWallpaperMotion = (motion) => {
     try {
+      if(!["playing","paused"].includes(motion))return false;
       localStorage.setItem(LS_MOTION, motion);
+      if(localStorage.getItem(LS_MOTION)!==motion)return false;
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("omni:wallpaper-settings-changed", { detail: { motion } }));
       }
-    } catch {}
+      return true;
+    } catch {return false;}
   };
 
   export const getAdjacentWallpaperId = (currentId, direction = 1) => {
