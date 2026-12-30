@@ -2928,6 +2928,7 @@ from routers.agents import router as agents_router
 from routers.system import router as system_router
 from routers.task_board import create_task_board_router
 from routers.calendar_board import create_calendar_board_router
+from routers.clipboard_board import create_clipboard_board_router
 from routers.analytics_activity import create_analytics_activity_router
 from routers.workspace_files import create_workspace_files_router
 
@@ -2936,6 +2937,7 @@ app.include_router(agents_router, prefix="/api")
 app.include_router(system_router, prefix="/api")
 app.include_router(create_task_board_router(db, get_current_user, rate_limit, now_iso), prefix="/api")
 app.include_router(create_calendar_board_router(db, get_current_user, rate_limit, now_iso), prefix="/api")
+app.include_router(create_clipboard_board_router(db, get_current_user, rate_limit, now_iso), prefix="/api")
 app.include_router(create_analytics_activity_router(db, get_current_user, rate_limit), prefix="/api")
 app.include_router(create_workspace_files_router(db, get_current_user, rate_limit), prefix="/api")
 from routers.note_patch import create_note_patch_router

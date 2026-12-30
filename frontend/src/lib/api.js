@@ -556,6 +556,14 @@ export const crud = (resource) => ({
   remove: (id) => api.delete(`/${resource}/${id}`).then((r) => r.data),
 });
 
+export const clipboardBoardApi = {
+  list: (scope,signal) => api.get("/clipboard/board",{expectedAuthScope:scope,signal}).then(r=>r.data),
+  create: (data,scope,signal) => api.post("/clipboard/board",data,{expectedAuthScope:scope,signal}).then(r=>r.data),
+  remove: (id,scope,signal) => api.delete(`/clipboard/${encodeURIComponent(id)}/board`,{expectedAuthScope:scope,signal}).then(r=>r.data),
+  legacyList: (scope,signal) => api.get("/clipboard",{expectedAuthScope:scope,signal}).then(r=>r.data),
+  legacyCreate: (data,scope,signal) => api.post("/clipboard",data,{expectedAuthScope:scope,signal}).then(r=>r.data),
+  legacyRemove: (id,scope,signal) => api.delete(`/clipboard/${encodeURIComponent(id)}`,{expectedAuthScope:scope,signal}).then(r=>r.data),
+};
 export const calendarBoardApi = {
   list: (scope,signal) => api.get("/events/calendar",{expectedAuthScope:scope,signal}).then(r=>r.data),
   legacyList: (scope,signal) => api.get("/events",{expectedAuthScope:scope,signal}).then(r=>r.data),
