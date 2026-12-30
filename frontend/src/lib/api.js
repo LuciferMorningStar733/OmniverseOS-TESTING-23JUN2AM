@@ -556,6 +556,12 @@ export const crud = (resource) => ({
   remove: (id) => api.delete(`/${resource}/${id}`).then((r) => r.data),
 });
 
+export const privateChannelsApi = {
+  list:(channel,offset,scope,signal)=>api.get("/private/channels/"+encodeURIComponent(channel),{params:{offset},expectedAuthScope:scope,signal}).then(r=>r.data),
+  note:(channel,data,scope,signal)=>api.post("/private/channels/"+encodeURIComponent(channel)+"/notes",data,{expectedAuthScope:scope,signal,timeout:45000}).then(r=>r.data),
+  ask:(channel,data,scope,signal)=>api.post("/private/channels/"+encodeURIComponent(channel)+"/ask",data,{expectedAuthScope:scope,signal,timeout:45000}).then(r=>r.data),
+  remove:(channel,id,scope,signal)=>api.delete("/private/channels/"+encodeURIComponent(channel)+"/"+encodeURIComponent(id),{expectedAuthScope:scope,signal}).then(r=>r.data),
+};
 export const watchlistApi = {
   list:(scope,signal)=>api.get("/watchlist/board",{expectedAuthScope:scope,signal}).then(r=>r.data),
   save:(data,scope,signal)=>api.put("/watchlist/board",data,{expectedAuthScope:scope,signal}).then(r=>r.data),
