@@ -165,12 +165,7 @@ class NoteReq(BaseModel):
     content: str = ""
     color: str = "#00F0FF"
 
-class TaskReq(BaseModel):
-    title: str
-    description: str = ""
-    status: str = "todo"
-    priority: str = "medium"
-    operation_id: Optional[str] = Field(default=None, min_length=36, max_length=36)
+from core.task_entry import TaskReq
 
 class EventReq(BaseModel):
     title: str
@@ -1867,7 +1862,9 @@ async def update_for_user(coll_name: str, user_id: str, item_id: str, data: dict
     )
     if res.matched_count == 0:
         raise HTTPException(404, "Not found")
-    doc = await db[coll_name].find_one({"id": item_id}, {"_id": 0})
+    doc = await db[coll_name].find_one({"id": item_id, "user_id": user_id}, {"_id": 0})
+    if doc is None:
+        raise HTTPException(503, "Update could not be confirmed; refresh before retrying")
     return doc
 
 async def delete_for_user(coll_name: str, user_id: str, item_id: str):
@@ -2929,12 +2926,14 @@ Rules:
 
 from routers.agents import router as agents_router
 from routers.system import router as system_router
+from routers.task_board import create_task_board_router
 from routers.analytics_activity import create_analytics_activity_router
 from routers.workspace_files import create_workspace_files_router
 
 app.include_router(api)
 app.include_router(agents_router, prefix="/api")
 app.include_router(system_router, prefix="/api")
+app.include_router(create_task_board_router(db, get_current_user, rate_limit, now_iso), prefix="/api")
 app.include_router(create_analytics_activity_router(db, get_current_user, rate_limit), prefix="/api")
 app.include_router(create_workspace_files_router(db, get_current_user, rate_limit), prefix="/api")
 from routers.note_patch import create_note_patch_router

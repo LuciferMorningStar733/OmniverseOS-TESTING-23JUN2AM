@@ -1,9 +1,8 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { crud } from "../lib/api";
-import { toast } from "sonner";
-
-const c = crud("tasks");
+import { taskBoardApi, getAuthToken } from "../lib/api";
+import { useScopedWorkspaceRead } from "../lib/useScopedWorkspaceRead";
+import { normalizeTaskBoard, createReceipt, moveReceipt, operationId, TASK_STATES } from "../lib/taskBoardEvidence";
 
 /* ─────────────────────────────────────────────────────────────────────────────
    Column definitions
@@ -17,7 +16,7 @@ const COLS = [
 /* ─────────────────────────────────────────────────────────────────────────────
    Task card
    ───────────────────────────────────────────────────────────────────────────── */
-function TaskCard({ task, cols, onMove, onDelete }) {
+function TaskCard({ task, cols, onMove, onDelete, busy }) {
   const [hovering, setHovering] = useState(false);
   const otherCols = cols.filter((c) => c.id !== task.status);
 
@@ -43,7 +42,8 @@ function TaskCard({ task, cols, onMove, onDelete }) {
         <p className="text-[13px] leading-snug flex-1 break-words text-white/90">{task.title}</p>
         <motion.button
           whileTap={{ scale: 0.85 }}
-          onClick={() => onDelete(task.id)}
+          onClick={() => onDelete(task)}
+          disabled={busy}
           aria-label={`Delete task: ${task.title}`}
           className="flex-shrink-0 min-w-[32px] min-h-[32px] sm:w-6 sm:h-6 rounded-md flex items-center justify-center mt-0.5 focus:outline-none focus:ring-2 focus:ring-red-500/50"
           style={{
@@ -74,6 +74,7 @@ function TaskCard({ task, cols, onMove, onDelete }) {
             key={col.id}
             whileTap={{ scale: 0.92 }}
             onClick={() => onMove(task, col.id)}
+            disabled={busy || !task.status_editable}
             aria-label={`Move task to ${col.name}`}
             className="flex items-center gap-1 text-[11px] font-mono rounded-lg px-2.5 py-1.5 min-h-[36px] sm:min-h-0 focus:outline-none focus:ring-2 focus:ring-white/20"
             style={{
@@ -108,7 +109,7 @@ function ColHeader({ col, count }) {
       </div>
       <AnimatePresence mode="popLayout">
         <motion.span
-          key={count}
+          key={count===null?"unknown":count}
           initial={{ scale: 0.7, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
           exit={{ scale: 0.7, opacity: 0 }}
@@ -120,7 +121,7 @@ function ColHeader({ col, count }) {
             minWidth: 24, textAlign: "center",
           }}
         >
-          {count}
+          {count===null?"—":count}
         </motion.span>
       </AnimatePresence>
     </div>
@@ -130,7 +131,7 @@ function ColHeader({ col, count }) {
 /* ─────────────────────────────────────────────────────────────────────────────
    Empty column with Apple-level explanatory state
    ───────────────────────────────────────────────────────────────────────────── */
-function EmptyCol({ col }) {
+function EmptyCol({ col, incomplete }) {
   return (
     <motion.div
       initial={{ opacity: 0 }}
@@ -145,14 +146,14 @@ function EmptyCol({ col }) {
       </div>
       <div>
         <div className="text-xs font-semibold text-white/80 mb-0.5">
-          {col.id === "todo" ? "No Tasks Pending" : col.id === "doing" ? "Nothing In Progress" : "No Completed Tasks"}
+          {incomplete?"No loaded tasks in this column":col.id === "todo" ? "No Tasks Pending" : col.id === "doing" ? "Nothing In Progress" : "No Completed Tasks"}
         </div>
         <div className="text-[11px] text-white/45 max-w-[200px] leading-relaxed">
-          {col.id === "todo"
+          {incomplete?"More records may exist outside this view.":col.id === "todo"
             ? "Create your first task above to start tracking workflow priorities."
             : col.id === "doing"
             ? "Move active tasks here to focus your daily execution."
-            : "Tasks moved here automatically feed into your Omniverse Mirror digital twin history."
+            : "Completed tasks are retained as workspace records."
           }
         </div>
       </div>
@@ -163,47 +164,53 @@ function EmptyCol({ col }) {
 /* ─────────────────────────────────────────────────────────────────────────────
    Tasks
    ───────────────────────────────────────────────────────────────────────────── */
-export default function Tasks() {
-  const [tasks, setTasks]       = useState([]);
-  const [newTitle, setNewTitle] = useState("");
-  const [adding, setAdding]     = useState(false);
-  const [loadErr, setLoadErr]   = useState(false);
-
-  const load = useCallback(() => {
-    setLoadErr(false);
-    return c.list().then(setTasks).catch(() => {
-      setLoadErr(true);
-      toast.error("Couldn't load tasks — check your connection.");
-    });
-  }, []);
-  useEffect(() => {
-    load();
-    const refresh = () => { load(); };
-    window.addEventListener("cortex:tasks-changed", refresh);
-    return () => window.removeEventListener("cortex:tasks-changed", refresh);
-  }, [load]);
-
-  const add = async () => {
-    if (!newTitle.trim()) return;
-    setAdding(true);
-    try {
-      await c.create({ title: newTitle.trim(), status: "todo", priority: "medium", description: "" });
-      setNewTitle("");
-      load();
-    } finally {
-      setAdding(false);
+export default function Tasks(){
+  const read=useCallback(async(scope,signal)=>normalizeTaskBoard(await taskBoardApi.list(scope,signal)),[]);
+  const {value,scope,status,refresh,scopeVersion}=useScopedWorkspaceRead(read);
+  useEffect(()=>{const changed=()=>refresh(true);window.addEventListener("cortex:tasks-changed",changed);return()=>window.removeEventListener("cortex:tasks-changed",changed);},[refresh]);
+  return <TaskBoard key={scopeVersion} snapshot={value} scope={scope} loadStatus={status} refresh={refresh}/>;
+}
+const UNKNOWN_COL={id:"legacy",name:"Needs classification",color:"#A78BFA",icon:"fa-question-circle",bg:"rgba(167,139,250,0.08)"};
+function TaskBoard({snapshot,scope,loadStatus,refresh}) {
+  const [newTitle,setNewTitle]=useState("");
+  const [busy,setBusy]=useState(false),[notice,setNotice]=useState(null),[confirm,setConfirm]=useState(null);
+  const active=useRef(null),attempt=useRef(null),alive=useRef(true);
+  useEffect(()=>{setConfirm(null);},[snapshot]);
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false;active.current?.abort();active.current=null;};},[]);
+  const tasks=snapshot?.items??[],loading=loadStatus==="loading",loadErr=loadStatus==="unavailable",blocked=busy||loading||!scope||!snapshot;
+  const incomplete=snapshot?.hasMore||snapshot?.invalid>0;
+  const legacy=tasks.filter(t=>!TASK_STATES.includes(t.status));
+  const load=()=>refresh(true);
+  async function mutate(action,acknowledged){
+    if(blocked||active.current||!scope||scope!==getAuthToken())return;
+    const ctrl=new AbortController();active.current=ctrl;setBusy(true);setNotice(null);
+    const current=()=>alive.current&&active.current===ctrl&&!ctrl.signal.aborted&&scope===getAuthToken();
+    try{
+      const success=await action(ctrl.signal);
+      if(!current())return;
+      if(!success)throw Error("Unconfirmed receipt");
+      acknowledged?.();setNotice({ok:true,text:"Change confirmed; refreshing board."});
+    }catch{
+      if(current())setNotice({ok:false,text:"Change not confirmed. Refresh before retrying; a request may already have been saved."});
+    }finally{
+      if(current()){setBusy(false);active.current=null;refresh(true);}
     }
+  }
+  const add=()=>{
+    const title=newTitle.trim();if(blocked||!title||title.length>500||active.current)return;
+    try{if(attempt.current?.title!==title)attempt.current={title,id:operationId()};}catch{setNotice({ok:false,text:"Secure operation identity unavailable."});return;}
+    const data={title,description:"",status:"todo",priority:"medium",operation_id:attempt.current.id};
+    mutate(async signal=>createReceipt(await taskBoardApi.create(data,scope,signal),data),()=>{attempt.current=null;setNewTitle("");});
   };
-
-  const move = useCallback(async (task, status) => {
-    await c.update(task.id, { ...task, status });
-    load();
-  }, [load]);
-
-  const del = useCallback(async (id) => {
-    await c.remove(id);
-    load();
-  }, [load]);
+  const move=(task,status)=>{
+    if(!task.status_editable||!TASK_STATES.includes(status)||task.status===status)return;
+    mutate(async signal=>moveReceipt(await taskBoardApi.move(task.id,{status,expected_status:task.status},scope,signal),task.id,status));
+  };
+  const del=()=>{
+    if(!confirm||blocked)return;const id=confirm.id;setConfirm(null);
+    mutate(async signal=>{const result=await taskBoardApi.remove(id,scope,signal);return result?.ok===true&&result.id===id;});
+  };
+  const setTitle=value=>{if(attempt.current&&attempt.current.title!==value.trim())attempt.current=null;setNewTitle(value);};
 
   return (
     <div className="flex flex-col h-full text-white p-3 sm:p-5" data-testid="tasks-app">
@@ -229,6 +236,10 @@ export default function Tasks() {
         </div>
       )}
 
+      {loading&&<p role="status" className="text-xs text-slate-400 mb-2">{snapshot?"Refreshing workspace tasks…":"Loading workspace tasks…"}</p>}
+      {incomplete&&<p role="status" className="text-xs text-amber-300 mb-2">{snapshot.hasMore?"Showing latest 200 tasks; older tasks are not loaded. ":""}{snapshot.invalid?`${snapshot.invalid} incomplete or ambiguous records omitted.`:""}</p>}
+      {notice&&<p role={notice.ok?"status":"alert"} className={notice.ok?"text-xs text-emerald-300 mb-2":"text-xs text-amber-300 mb-2"}>{notice.text}</p>}
+      {confirm&&<div role="alertdialog" aria-label="Confirm task deletion" className="flex items-center gap-2 p-2 mb-2 rounded-lg border border-red-500/40"><span className="flex-1 text-xs break-words">Delete {confirm.title}?</span><button onClick={()=>setConfirm(null)} className="text-xs px-2 py-1">Cancel</button><button disabled={blocked} onClick={del} className="text-xs px-2 py-1 text-red-400">Delete task</button></div>}
       {/* ── Header ──────────────────────────────────────────────── */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-4 gap-2 flex-shrink-0">
         <div>
@@ -241,7 +252,9 @@ export default function Tasks() {
             <input
               data-testid="task-input"
               value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
+              onChange={(e) => setTitle(e.target.value)}
+              maxLength={500}
+              disabled={!scope||busy}
               placeholder="New task…"
               className="input-cyber sm:!w-64 pr-8"
               onKeyDown={(e) => e.key === "Enter" && add()}
@@ -251,10 +264,10 @@ export default function Tasks() {
             data-testid="task-add"
             onClick={add}
             whileTap={{ scale: 0.93 }}
-            disabled={adding || !newTitle.trim()}
+            disabled={blocked || !newTitle.trim()}
             className="neon-btn primary flex-shrink-0"
           >
-            {adding
+            {busy
               ? <i className="fa-solid fa-spinner fa-spin text-[11px]" />
               : <><i className="fa-solid fa-plus text-[11px]" /> Add</>
             }
@@ -270,13 +283,13 @@ export default function Tasks() {
         <div
           className="grid gap-3 h-full"
           style={{
-            gridTemplateColumns: "repeat(3, minmax(230px, 1fr))",
+            gridTemplateColumns: `repeat(${legacy.length?4:3}, minmax(230px, 1fr))`,
             minWidth: "min(700px, 100%)",
             height: "100%",
           }}
         >
-          {COLS.map((col) => {
-            const colTasks = tasks.filter((t) => t.status === col.id);
+          {(legacy.length?[...COLS,UNKNOWN_COL]:COLS).map((col) => {
+            const colTasks = col.id==="legacy"?legacy:tasks.filter(t=>t.status===col.id);
             return (
               <div
                 key={col.id}
@@ -286,19 +299,20 @@ export default function Tasks() {
                   border: "1px solid rgba(255,255,255,0.06)",
                 }}
               >
-                <ColHeader col={col} count={colTasks.length} />
+                <ColHeader col={col} count={snapshot?colTasks.length:null} />
 
                 <div className="flex-1 overflow-y-auto p-2.5 space-y-2 scrollbar-none">
                   <AnimatePresence initial={false}>
                     {colTasks.length === 0
-                      ? <EmptyCol col={col} />
+                      ? snapshot?<EmptyCol col={col} incomplete={incomplete}/>:<p className="text-xs text-slate-500 p-2">{loading?"Loading…":"Unavailable"}</p>
                       : colTasks.map((task) => (
                           <TaskCard
                             key={task.id}
                             task={task}
                             cols={COLS}
                             onMove={move}
-                            onDelete={del}
+                            onDelete={setConfirm}
+                            busy={blocked}
                           />
                         ))
                     }

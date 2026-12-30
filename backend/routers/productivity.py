@@ -13,11 +13,7 @@ class NoteReq(BaseModel):
     content: str = ""
     color: str = "#00F0FF"
 
-class TaskReq(BaseModel):
-    title: str
-    description: str = ""
-    status: str = "todo"
-    priority: str = "medium"
+from core.task_entry import TaskReq
 
 class EventReq(BaseModel):
     title: str
@@ -70,7 +66,10 @@ async def update_note(nid: str, req: NoteReq, user=Depends(get_current_user)):
     res = await db.notes.update_one({"id": nid, "user_id": user["id"]}, {"$set": data})
     if res.matched_count == 0:
         raise HTTPException(404, "Note not found")
-    return await db.notes.find_one({"id": nid}, {"_id": 0})
+    doc = await db.notes.find_one({"id": nid, "user_id": user["id"]}, {"_id": 0})
+    if doc is None:
+        raise HTTPException(503, "Update could not be confirmed; refresh before retrying")
+    return doc
 
 @router.delete("/notes/{nid}")
 async def delete_note(nid: str, user=Depends(get_current_user)):
@@ -110,7 +109,10 @@ async def update_task(tid: str, req: TaskReq, user=Depends(get_current_user)):
     res = await db.tasks.update_one({"id": tid, "user_id": user["id"]}, {"$set": data})
     if res.matched_count == 0:
         raise HTTPException(404, "Task not found")
-    return await db.tasks.find_one({"id": tid}, {"_id": 0})
+    doc = await db.tasks.find_one({"id": tid, "user_id": user["id"]}, {"_id": 0})
+    if doc is None:
+        raise HTTPException(503, "Update could not be confirmed; refresh before retrying")
+    return doc
 
 @router.delete("/tasks/{tid}")
 async def delete_task(tid: str, user=Depends(get_current_user)):
@@ -199,7 +201,10 @@ async def update_clipboard(cid: str, req: ClipboardReq, user=Depends(get_current
     res = await db.clipboard.update_one({"id": cid, "user_id": user["id"]}, {"$set": data})
     if res.matched_count == 0:
         raise HTTPException(404, "Clipboard item not found")
-    return await db.clipboard.find_one({"id": cid}, {"_id": 0})
+    doc = await db.clipboard.find_one({"id": cid, "user_id": user["id"]}, {"_id": 0})
+    if doc is None:
+        raise HTTPException(503, "Update could not be confirmed; refresh before retrying")
+    return doc
 
 @router.delete("/clipboard/{cid}")
 async def delete_clipboard(cid: str, user=Depends(get_current_user)):

@@ -7,10 +7,11 @@ import {getAuthToken} from "./api";
 export function useScopedWorkspaceRead(read,pollMs=0){
  const [state,setState]=useState(()=>({scope:getAuthToken(),value:null,status:"loading"}));
  const alive=useRef(false),scope=useRef(getAuthToken()),request=useRef(null),scopeSerial=useRef(0);
- const refresh=useCallback(async()=>{
+ const refresh=useCallback(async(force=false)=>{
   const token=getAuthToken();
   if(scope.current!==token){request.current?.abort();request.current=null;scope.current=token;scopeSerial.current++;setState({scope:token,value:null,status:token?"loading":"unavailable"});}
-  if(!alive.current||request.current)return;
+  if(!alive.current)return;
+  if(request.current){if(force!==true)return;request.current.abort();request.current=null;}
   if(!token){setState({scope:null,value:null,status:"unavailable"});return;}
   const ctrl=new AbortController();request.current=ctrl;
   setState(old=>({scope:token,value:old.scope===token?old.value:null,status:"loading"}));

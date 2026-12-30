@@ -556,6 +556,12 @@ export const crud = (resource) => ({
   remove: (id) => api.delete(`/${resource}/${id}`).then((r) => r.data),
 });
 
+export const taskBoardApi = {
+  list: (scope,signal) => api.get("/tasks/board",{expectedAuthScope:scope,signal}).then(r=>r.data),
+  create: (data,scope,signal) => api.post("/tasks",data,{expectedAuthScope:scope,signal}).then(r=>r.data),
+  move: (id,data,scope,signal) => api.patch(`/tasks/${encodeURIComponent(id)}/status`,data,{expectedAuthScope:scope,signal}).then(r=>r.data),
+  remove: (id,scope,signal) => api.delete(`/tasks/${encodeURIComponent(id)}/board`,{expectedAuthScope:scope,signal}).then(r=>r.data),
+};
 export const analytics = () => api.get("/analytics/summary").then((r) => r.data);
 export const analyticsActivity = (scope,signal) => api.get("/analytics/activity", scope===undefined?{}:{expectedAuthScope:scope,signal}).then(r => r.data);
 export const dashboardSnapshot = (dateKey,scope,signal) => api.get("/analytics/dashboard", {params:{date_key:dateKey},expectedAuthScope:scope,signal}).then(r=>r.data);
