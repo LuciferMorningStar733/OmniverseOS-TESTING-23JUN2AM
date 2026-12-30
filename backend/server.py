@@ -179,12 +179,7 @@ class EventReq(BaseModel):
     color: str = "#00F0FF"
     description: str = ""
 
-class TxnReq(BaseModel):
-    title: str
-    amount: float
-    category: str = "general"
-    type: str = "expense"
-    date: str
+from core.transaction_entry import TxnReq
 
 class MemoryReq(BaseModel):
     content: str
@@ -1963,7 +1958,8 @@ async def delete_event(eid: str, user=Depends(get_current_user)):
 
 # Transactions
 @api.get("/transactions")
-async def list_txns(user=Depends(get_current_user)):
+async def list_txns(response: FastAPIResponse, user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "no-store"
     return await list_for_user("transactions", user["id"])
 
 @api.post("/transactions")

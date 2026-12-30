@@ -1,7 +1,8 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import * as SelectPrimitive from "@radix-ui/react-select";
-import { crud } from "../lib/api";
+import { api, getAuthToken } from "../lib/api";
+import { ledgerSummary, parsePaise, formatPaise, utcDate, validateEntry, matchingReceipt } from "../lib/financeLedger";
 import { toast } from "sonner";
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Cell,
@@ -9,7 +10,7 @@ import {
 } from "recharts";
 
 /* ── Data ─────────────────────────────────────────────────────────────────── */
-const c = crud("transactions");
+
 
 const CATEGORIES = [
   { value:"food",          label:"Food",          icon:"🍜", color:"#00F0FF" },
@@ -87,7 +88,7 @@ function CyberSelect({ value, onValueChange, options, placeholder }) {
 }
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
-function WealthCard({ label, value, color, icon, sub, trend }) {
+function WealthCard({ label, value, color, icon, sub }) {
   return (
     <motion.div initial={{opacity:0,y:8}} animate={{opacity:1,y:0}}
       className="rounded-2xl p-4 relative overflow-hidden"
@@ -102,15 +103,9 @@ function WealthCard({ label, value, color, icon, sub, trend }) {
         </div>
       </div>
       <div className="font-heading text-2xl font-bold tracking-tight" style={{ color }}>
-        ₹{Math.abs(value).toFixed(0)}
+        {formatPaise(value)}
       </div>
       {sub && <div className="text-[9px] font-mono text-slate-500 mt-0.5">{sub}</div>}
-      {trend !== undefined && (
-        <div className="flex items-center gap-1 mt-1.5">
-          <i className={`fa-solid fa-arrow-trend-${trend>=0?"up":"down"} text-[9px]`} style={{ color:trend>=0?"#39FF14":"#FF003C" }}/>
-          <span className="text-[9px] font-mono" style={{ color:trend>=0?"#39FF14":"#FF003C" }}>{trend>=0?"+":""}{trend}% vs last month</span>
-        </div>
-      )}
     </motion.div>
   );
 }
@@ -120,7 +115,7 @@ function ChartTooltip({ active, payload }) {
   return (
     <div style={{ background:"rgba(8,10,18,0.95)", border:"1px solid rgba(0,240,255,0.2)", borderRadius:10, padding:"8px 12px", fontFamily:"'JetBrains Mono',monospace", fontSize:11 }}>
       <div style={{ color:"#94A3B8", textTransform:"uppercase", letterSpacing:"0.08em", marginBottom:2 }}>{payload[0]?.payload?.name}</div>
-      <div style={{ color:"#00F0FF", fontWeight:700 }}>₹{payload[0]?.value?.toFixed(0)}</div>
+      <div style={{ color:"#00F0FF", fontWeight:700 }}>{formatPaise(Math.round(payload[0]?.value*100))}</div>
     </div>
   );
 }
@@ -140,12 +135,12 @@ function AIInsight({ text, type="info" }) {
 }
 
 function GoalBar({ label, current, target, color }) {
-  const pct = Math.min((current/target)*100, 100);
+  const pct = Math.max(0, Math.min((current/target)*100, 100));
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between">
         <span className="text-sm text-slate-300">{label}</span>
-        <span className="font-mono text-xs" style={{ color }}>₹{current.toFixed(0)} / ₹{target.toFixed(0)}</span>
+        <span className="font-mono text-xs" style={{ color }}>{formatPaise(current)} / {formatPaise(target)}</span>
       </div>
       <div className="h-2 rounded-full overflow-hidden" style={{ background:"rgba(255,255,255,0.05)" }}>
         <motion.div className="h-full rounded-full"
@@ -153,14 +148,10 @@ function GoalBar({ label, current, target, color }) {
           transition={{ duration:0.9, ease:[0.22,1,0.36,1], delay:0.2 }}
           style={{ background:`linear-gradient(90deg, ${color}, ${color}80)`, boxShadow:`0 0 8px ${color}40` }}/>
       </div>
-      <div className="text-[10px] font-mono text-slate-600">{pct.toFixed(0)}% of goal</div>
+      <div data-testid="finance-goal-progress" className="text-[10px] font-mono text-slate-600">{pct.toFixed(0)}% of goal</div>
     </div>
   );
 }
-
-/* ── Sparkline data ─────────────────────────────────────────────────────── */
-const genSparkline = (base, variance) =>
-  Array.from({ length:7 }, (_, i) => ({ day:["Mon","Tue","Wed","Thu","Fri","Sat","Sun"][i], value: Math.max(0, base + (Math.random()-0.5)*variance) }));
 
 /* ── Finance ─────────────────────────────────────────────────────────────── */
 const TABS = [
@@ -171,67 +162,84 @@ const TABS = [
 ];
 
 export default function Finance() {
-  const [txns, setTxns] = useState([]);
-  const [tab,  setTab]  = useState("overview");
-  const [form, setForm] = useState({ title:"", amount:"", category:"food", type:"expense", date:new Date().toISOString().slice(0,10) });
-  const [adding, setAdding] = useState(false);
-
-  const load = useCallback(()=>c.list().then(setTxns).catch(()=>{
-    toast.error("Couldn't load transactions — check your connection.");
-  }),[]);
-  useEffect(()=>{ load(); },[load]);
-
-  const add = async () => {
-    if (!form.title.trim()||!form.amount) return;
-    setAdding(true);
+  const [rows,setRows]=useState(null);
+  const [tab,setTab]=useState("overview");
+  const [form,setForm]=useState(()=>({title:"",amount:"",category:"food",type:"expense",date:utcDate()}));
+  const [adding,setAdding]=useState(false);
+  const [status,setStatus]=useState("Loading recorded transactions…");
+  const [target,setTarget]=useState("");
+  const [uncertain,setUncertain]=useState(false);
+  const mounted=useRef(false),scope=useRef(getAuthToken()),request=useRef(null),mutation=useRef(null);
+  const current=useCallback((token)=>mounted.current&&token&&scope.current===token&&getAuthToken()===token,[]);
+  const load=useCallback(async()=>{
+    request.current?.abort();
+    const token=scope.current;
+    if(!current(token)){setRows(null);setStatus("Sign in to view transactions.");return;}
+    const ctrl=new AbortController();request.current=ctrl;
+    setRows(null);setStatus("Loading recorded transactions…");
     try {
-      await c.create({ ...form, amount:parseFloat(form.amount) });
-      setForm(f=>({ ...f, title:"", amount:"" }));
-      setTab("overview");
-      load();
-    } finally { setAdding(false); }
+      const response=await api.get("/transactions",{expectedAuthScope:token,signal:ctrl.signal});
+      if(!current(token)||ctrl.signal.aborted||request.current!==ctrl)return;
+      if(!Array.isArray(response.data))throw Error("Invalid ledger");
+      setRows(response.data);setStatus("");
+    } catch {
+      if(current(token)&&!ctrl.signal.aborted&&request.current===ctrl){setRows(null);setStatus("Transactions unavailable. Refresh to retry.");}
+    }
+  },[current]);
+  useEffect(()=>{
+    mounted.current=true;scope.current=getAuthToken();load();
+    const auth=()=>{
+      if(scope.current===getAuthToken())return;
+      request.current?.abort();mutation.current?.abort();mutation.current=null;
+      scope.current=getAuthToken();setRows(null);setTarget("");setAdding(false);setUncertain(false);
+      setForm({title:"",amount:"",category:"food",type:"expense",date:utcDate()});setTab("overview");load();
+    };
+    window.addEventListener("omniverse:auth-changed",auth);
+    return()=>{mounted.current=false;request.current?.abort();mutation.current?.abort();mutation.current=null;window.removeEventListener("omniverse:auth-changed",auth);};
+  },[load]);
+  const add=async()=>{
+    const entry=validateEntry(form),token=scope.current;
+    if(!entry||!current(token)||mutation.current||uncertain)return;
+    const ctrl=new AbortController();mutation.current=ctrl;setAdding(true);
+    try {
+      const result=await api.post("/transactions",entry,{expectedAuthScope:token,signal:ctrl.signal});
+      if(!current(token)||ctrl.signal.aborted)return;
+      if(!matchingReceipt(result.data,entry))throw Error("Unconfirmed receipt");
+      setForm(f=>({...f,title:"",amount:""}));setTab("overview");toast.success("Transaction acknowledged. Refreshing records.");await load();
+    }catch{
+      if(current(token)&&!ctrl.signal.aborted){
+        setUncertain(true);toast.error("Add not confirmed. Refresh and check recent records before attempting another entry.");
+      }
+    }finally{if(mutation.current===ctrl){mutation.current=null;if(current(token))setAdding(false);}}
   };
-
-  const del = async (id) => { await c.remove(id); load(); };
-
-  const income  = txns.filter(t=>t.type==="income").reduce((s,t)=>s+t.amount,0);
-  const expense = txns.filter(t=>t.type==="expense").reduce((s,t)=>s+t.amount,0);
-  const net     = income - expense;
-  const burnRate= expense / Math.max(new Date().getDate(),1);
-  const savingsRate = income>0 ? ((income-expense)/income*100) : 0;
-
-  const byCat = CATEGORIES.map(cat=>({
-    name:cat.label,
-    amount:txns.filter(t=>t.category===cat.value&&t.type==="expense").reduce((s,t)=>s+t.amount,0),
-  })).filter(d=>d.amount>0);
-
-  const pieCat = byCat.slice(0,5);
-  const PIE_COLORS = ["#00F0FF","#FF003C","#FCEE09","#C778DD","#39FF14"];
-
-  const catInfo  = v => CATEGORIES.find(c=>c.value===v);
-  const typeInfo = v => TYPES.find(t=>t.value===v);
-
-  const sparklineData = genSparkline(expense/7||200, 150);
-  const catOpts  = CATEGORIES.map(c=>({ ...c, emoji:c.icon }));
-  const typeOpts = TYPES.map(t=>({ ...t }));
-
-  const wealthScore = Math.max(0, Math.min(100, Math.round(savingsRate*0.6 + (net>=0?30:0) + (txns.length>5?10:0))));
-  const wsColor = wealthScore>=70?"#39FF14":wealthScore>=40?"#FCEE09":"#FF003C";
-
-  const insights = [
-    net>=0
-      ? { text:`Net balance is positive (+₹${net.toFixed(0)}). You're staying within budget.`, type:"good" }
-      : { text:`You're spending ₹${Math.abs(net).toFixed(0)} more than you earn this period. Review your expenses.`, type:"bad" },
-    burnRate>0
-      ? { text:`Daily burn rate is ₹${burnRate.toFixed(0)}/day. Projected monthly spend: ₹${(burnRate*30).toFixed(0)}.`, type:"info" }
-      : null,
-    savingsRate > 20
-      ? { text:`Excellent savings rate at ${savingsRate.toFixed(0)}%. You're building long-term wealth.`, type:"good" }
-      : savingsRate > 0
-      ? { text:`Savings rate is ${savingsRate.toFixed(0)}%. Aim for 20%+ for healthy financial growth.`, type:"warn" }
-      : null,
-  ].filter(Boolean);
-
+  const del=async(id)=>{
+    const token=scope.current;
+    if(!current(token)||mutation.current||!window.confirm("Delete this recorded transaction?"))return;
+    const ctrl=new AbortController();mutation.current=ctrl;setAdding(true);
+    try{
+      const result=await api.delete("/transactions/"+encodeURIComponent(id),{expectedAuthScope:token,signal:ctrl.signal});
+      if(!current(token)||ctrl.signal.aborted)return;
+      if(result.data?.ok!==true)throw Error("Unconfirmed deletion");
+      await load();
+    }catch{
+      if(current(token)&&!ctrl.signal.aborted){toast.error("Deletion not confirmed. Refresh to check records.");await load();}
+    }finally{if(mutation.current===ctrl){mutation.current=null;if(current(token))setAdding(false);}}
+  };
+  const summary=rows===null?null:ledgerSummary(rows,utcDate(),CATEGORIES);
+  const complete=summary&&!summary.partial;
+  const income=complete?summary.income:null,expense=complete?summary.expense:null,net=complete?summary.net:null;
+  const burnRate=complete?summary.burnRate:null,savingsRate=complete?summary.savingsRate:null;
+  const byCat=complete?summary.byCat:[],pieCat=byCat,sparklineData=complete?summary.sparkline:[];
+  const txns=summary?.recent??[];
+  const catInfo=v=>CATEGORIES.find(c=>c.value===v);
+  const typeInfo=v=>TYPES.find(t=>t.value===v);
+  const catOpts=CATEGORIES.map(c=>({...c,emoji:c.icon})),typeOpts=TYPES.map(t=>({...t}));
+  const share=income>0?expense/income*100:null;
+  const wsColor=share!==null&&expense<=income?"#39FF14":"#FCEE09";
+  const insights=complete?(summary.monthCount?[
+    {text:"Recorded income minus recorded expenses: "+formatPaise(net)+". This excludes unrecorded finances and is not a bank balance.",type:net>=0?"good":"warn"},
+    {text:"Daily recorded spending: "+formatPaise(burnRate)+" per elapsed UTC calendar day.",type:"info"}
+  ]:[{text:"No recorded transactions for this month to date.",type:"info"}]):[];
   return (
     <div className="flex flex-col h-full text-white" data-testid="finance-app"
       style={{ background:"linear-gradient(135deg, rgba(57,255,20,0.02) 0%, transparent 60%)" }}>
@@ -240,7 +248,7 @@ export default function Finance() {
       <div className="flex-shrink-0 px-5 pt-4 pb-3 flex items-center justify-between"
         style={{ borderBottom:"1px solid rgba(255,255,255,0.06)" }}>
         <div>
-          <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500 mb-0.5">// AI Wealth Center</div>
+          <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500 mb-0.5">// Recorded ledger · INR</div>
           <h2 className="font-heading text-2xl font-black tracking-tight" style={{ color:"#39FF14" }}>Finance</h2>
         </div>
         {/* Wealth score ring */}
@@ -251,16 +259,16 @@ export default function Finance() {
               <motion.circle cx={28} cy={28} r={23} fill="none" stroke={wsColor} strokeWidth={5}
                 strokeLinecap="round"
                 initial={{ strokeDasharray:"0 145" }}
-                animate={{ strokeDasharray:`${(wealthScore/100)*108} 145` }}
+                animate={{ strokeDasharray:`${(Math.min(100,share??0)/100)*144.5} 145` }}
                 transition={{ duration:1.2, delay:0.3, ease:[0.22,1,0.36,1] }}
                 style={{ transform:"rotate(-90deg)", transformOrigin:"center", filter:`drop-shadow(0 0 4px ${wsColor}80)` }}/>
               <text x="50%" y="52%" textAnchor="middle" dominantBaseline="middle"
-                fill={wsColor} fontSize={13} fontWeight={800} fontFamily="'JetBrains Mono',monospace">
-                {wealthScore}
+                fill={wsColor} fontSize={share>100?10:13} fontWeight={800} fontFamily="'JetBrains Mono',monospace">
+                {share===null?"—":share>100?"100%+":Math.round(share)+"%"}
               </text>
             </svg>
           </div>
-          <div className="font-mono text-[8px] uppercase tracking-widest text-slate-500 mt-0.5">AI Score</div>
+          <div className="font-mono text-[8px] uppercase tracking-widest text-slate-500 mt-0.5">Spend / income{share!==null&&share>100?" · "+share.toFixed(1)+"%":""}</div>
         </div>
       </div>
 
@@ -275,6 +283,13 @@ export default function Finance() {
         ))}
       </div>
 
+      <div className="px-5 py-2 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+        <span>{summary?.month||utcDate().slice(0,7)} · month to date (UTC)</span>
+        <button type="button" onClick={load} disabled={adding} className="neon-btn">Refresh</button>
+        {status&&<span role="status">{status}</span>}
+        {summary?.partial&&<span role="status">Incomplete ledger: totals and charts unavailable ({summary.invalid} invalid or duplicate entries; 200-record retrieval limit).</span>}
+        {summary?.futureCount>0&&<span>{summary.futureCount} future-dated entries excluded from totals.</span>}
+      </div>
       {/* Body */}
       <div className="flex-1 overflow-y-auto scrollbar-none">
         <AnimatePresence mode="wait">
@@ -284,9 +299,9 @@ export default function Finance() {
 
               {/* KPIs */}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                <WealthCard label="Total Income"  value={income}   color="#39FF14" icon="fa-arrow-trend-up"   trend={8}  sub="This period"/>
-                <WealthCard label="Total Expense" value={expense}  color="#FF003C" icon="fa-arrow-trend-down" trend={-12} sub="Spending"/>
-                <WealthCard label="Net Balance"   value={net}      color={net>=0?"#00F0FF":"#FF003C"} icon="fa-coins" sub="Cash position"
+                <WealthCard label="Total Income"  value={income}   color="#39FF14" icon="fa-arrow-trend-up"   sub="Recorded month to date"/>
+                <WealthCard label="Total Expense" value={expense}  color="#FF003C" icon="fa-arrow-trend-down" sub="Recorded month to date"/>
+                <WealthCard label="Recorded Surplus"   value={net}      color={net>=0?"#00F0FF":"#FF003C"} icon="fa-coins" sub="Income less expense"
                   className="col-span-2 sm:col-span-1"/>
               </div>
 
@@ -294,17 +309,18 @@ export default function Finance() {
               <div className="grid grid-cols-2 gap-3">
                 <div className="rounded-xl p-3" style={{ background:"rgba(255,255,255,0.025)", border:"1px solid rgba(255,255,255,0.06)" }}>
                   <div className="font-mono text-[9px] uppercase tracking-widest text-slate-500 mb-1">Daily Burn</div>
-                  <div className="font-heading text-xl font-bold" style={{ color:"#FCEE09" }}>₹{burnRate.toFixed(0)}<span className="text-sm font-normal text-slate-500">/day</span></div>
+                  <div className="font-heading text-xl font-bold" style={{ color:"#FCEE09" }}>{formatPaise(burnRate)}<span className="text-sm font-normal text-slate-500">/day</span></div>
                 </div>
                 <div className="rounded-xl p-3" style={{ background:"rgba(255,255,255,0.025)", border:"1px solid rgba(255,255,255,0.06)" }}>
-                  <div className="font-mono text-[9px] uppercase tracking-widest text-slate-500 mb-1">Savings Rate</div>
-                  <div className="font-heading text-xl font-bold" style={{ color:savingsRate>=20?"#39FF14":"#FF003C" }}>{savingsRate.toFixed(0)}%</div>
+                  <div className="font-mono text-[9px] uppercase tracking-widest text-slate-500 mb-1">Recorded Surplus Rate</div>
+                  <div className="font-heading text-xl font-bold" style={{ color:savingsRate>=0?"#39FF14":"#FF003C" }}>{savingsRate===null?"—":savingsRate.toFixed(1)+"%"}</div>
                 </div>
               </div>
 
               {/* Category bar chart */}
               <div className="rounded-2xl p-4" style={{ background:"rgba(6,8,16,0.55)", border:"1px solid rgba(255,255,255,0.06)" }}>
                 <div className="font-mono text-[9px] uppercase tracking-[0.15em] text-slate-500 mb-3">// Spending by Category</div>
+                {!complete&&<p className="text-xs text-slate-400">Category totals unavailable.</p>}
                 <div className="h-40">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={byCat} margin={{top:2,right:4,bottom:0,left:-18}}>
@@ -313,7 +329,7 @@ export default function Finance() {
                       <YAxis tick={{fill:"#64748B",fontSize:9,fontFamily:"'JetBrains Mono',monospace"}} axisLine={false} tickLine={false}/>
                       <Tooltip content={<ChartTooltip/>} cursor={{fill:"rgba(255,255,255,0.03)"}}/>
                       <Bar dataKey="amount" radius={[6,6,0,0]} maxBarSize={28}>
-                        {byCat.map((_,i)=><Cell key={i} fill={CATEGORIES[i%CATEGORIES.length]?.color||"#00F0FF"} fillOpacity={0.85}/>)}
+                        {byCat.map((_,i)=><Cell key={i} fill={byCat[i].color} fillOpacity={0.85}/>)}
                       </Bar>
                     </BarChart>
                   </ResponsiveContainer>
@@ -322,7 +338,7 @@ export default function Finance() {
 
               {/* AI Insights */}
               <div className="space-y-2">
-                <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-600">// Cortex Insights</div>
+                <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-600">// Ledger observations</div>
                 {insights.map((ins,i)=><AIInsight key={i} {...ins}/>)}
               </div>
 
@@ -355,10 +371,10 @@ export default function Finance() {
                           </div>
                           <div className="flex items-center gap-2 flex-shrink-0">
                             <span className="font-mono font-bold text-sm" style={{ color:ti?.color??"#fff" }}>
-                              {t.type==="income"?"+":"−"}₹{t.amount.toFixed(0)}
+                              {t.type==="income"?"+":"−"}{formatPaise(t.paise)}
                             </span>
-                            <motion.button whileTap={{scale:0.85}} onClick={()=>del(t.id)}
-                              className="w-6 h-6 rounded-lg flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                            <motion.button whileTap={{scale:0.85}} aria-label={"Delete "+t.title} disabled={adding} onClick={()=>del(t.id)}
+                              className="w-6 h-6 rounded-lg flex items-center justify-center opacity-70 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
                               style={{ color:"#FF003C" }}>
                               <i className="fa-solid fa-xmark text-[11px]"/>
                             </motion.button>
@@ -367,7 +383,7 @@ export default function Finance() {
                       );
                     })}
                   </AnimatePresence>
-                  {txns.length===0 && (
+                  {summary&&!summary.partial&&txns.length===0 && (
                     <div className="flex flex-col items-center justify-center py-10 gap-3">
                       <div className="w-12 h-12 rounded-2xl flex items-center justify-center"
                         style={{ background:"rgba(57,255,20,0.07)", border:"1px solid rgba(57,255,20,0.12)" }}>
@@ -389,6 +405,7 @@ export default function Finance() {
               <div className="rounded-2xl p-4" style={{ background:"rgba(6,8,16,0.55)", border:"1px solid rgba(255,255,255,0.06)" }}>
                 <div className="font-mono text-[9px] uppercase tracking-[0.15em] text-slate-500 mb-1">// 7-Day Expense Trend</div>
                 <h3 className="font-heading text-lg font-bold mb-3">Cashflow Timeline</h3>
+                {!complete&&<p className="text-xs text-slate-400">Daily series unavailable.</p>}
                 <div className="h-48">
                   <ResponsiveContainer>
                     <AreaChart data={sparklineData} margin={{top:4,right:4,bottom:0,left:-18}}>
@@ -418,7 +435,7 @@ export default function Finance() {
                       <ResponsiveContainer>
                         <PieChart>
                           <Pie data={pieCat} dataKey="amount" cx="50%" cy="50%" innerRadius={36} outerRadius={72} paddingAngle={2}>
-                            {pieCat.map((_,i)=><Cell key={i} fill={PIE_COLORS[i%PIE_COLORS.length]}/>)}
+                            {pieCat.map((d,i)=><Cell key={i} fill={d.color}/>)}
                           </Pie>
                           <Tooltip contentStyle={{ background:"rgba(8,10,18,0.95)", border:"1px solid rgba(0,240,255,0.2)", borderRadius:8, fontFamily:"monospace", fontSize:11 }}/>
                         </PieChart>
@@ -427,9 +444,9 @@ export default function Finance() {
                     <div className="space-y-2 flex-shrink-0">
                       {pieCat.map((d,i)=>(
                         <div key={d.name} className="flex items-center gap-2">
-                          <div className="w-2.5 h-2.5 rounded-sm flex-shrink-0" style={{ background:PIE_COLORS[i%PIE_COLORS.length] }}/>
+                          <div className="w-2.5 h-2.5 rounded-sm flex-shrink-0" style={{ background:d.color }}/>
                           <span className="text-xs text-slate-300 flex-1">{d.name}</span>
-                          <span className="font-mono text-[10px] text-slate-400">₹{d.amount.toFixed(0)}</span>
+                          <span className="font-mono text-[10px] text-slate-400">{formatPaise(d.paise)}</span>
                         </div>
                       ))}
                     </div>
@@ -441,12 +458,10 @@ export default function Finance() {
               <div className="rounded-2xl p-4" style={{ background:"linear-gradient(135deg, rgba(0,240,255,0.06), rgba(0,240,255,0.01))", border:"1px solid rgba(0,240,255,0.15)" }}>
                 <div className="flex items-center gap-2 mb-2">
                   <i className="fa-solid fa-wand-magic-sparkles text-[11px]" style={{ color:"#00F0FF" }}/>
-                  <span className="font-mono text-[9px] uppercase tracking-widest" style={{ color:"#00F0FF" }}>Cortex Forecast</span>
+                  <span className="font-mono text-[9px] uppercase tracking-widest" style={{ color:"#00F0FF" }}>Period note</span>
                 </div>
                 <p className="text-sm text-slate-300 leading-relaxed">
-                  Based on current burn rate of <strong className="text-white">₹{burnRate.toFixed(0)}/day</strong>, 
-                  you're projected to spend <strong style={{ color:"#FF003C" }}>₹{(burnRate*30).toFixed(0)}</strong> this month. 
-                  {income>0 ? ` That leaves ₹${(income-burnRate*30).toFixed(0)} for savings and investments.` : " Add income transactions to see your full financial picture."}
+                  {complete? "Recorded month-to-date spending only. Future income, costs and balances are not known." : "Forecast unavailable: complete records are required."}
                 </p>
               </div>
             </motion.div>
@@ -458,31 +473,17 @@ export default function Finance() {
                 <div className="font-mono text-[9px] uppercase tracking-[0.15em] text-slate-500 mb-1">// Financial Goals</div>
                 <h3 className="font-heading text-lg font-bold mb-4">Progress Tracker</h3>
                 <div className="space-y-5">
-                  <GoalBar label="Emergency Fund"   current={Math.min(income*0.3,30000)} target={50000}  color="#00F0FF"/>
-                  <GoalBar label="Monthly Savings"  current={Math.max(0,net)}             target={10000}  color="#39FF14"/>
-                  <GoalBar label="Investment Fund"  current={income*0.1}                  target={25000}  color="#C778DD"/>
-                  <GoalBar label="Vacation Budget"  current={income*0.05}                 target={15000}  color="#FCEE09"/>
+                  <label className="block text-sm">Monthly recorded surplus target (₹, this session only)
+                    <input type="text" inputMode="decimal" data-testid="finance-target" value={target} onChange={e=>setTarget(e.target.value)} className="input-cyber mt-2"/>
+                  </label>
+                  {complete&&parsePaise(target)!==null ? <GoalBar label="Recorded surplus" current={net} target={parsePaise(target)} color="#39FF14"/> :
+                    <p className="text-xs text-slate-400">{complete?"Enter a positive target to compare recorded surplus.":"Progress unavailable without complete records."}</p>}
+                  <p className="text-xs text-slate-400">No actual emergency, investment or vacation fund balances are connected. Income alone cannot establish those balances.</p>
                 </div>
               </div>
-
               <div className="rounded-2xl p-4" style={{ background:"rgba(6,8,16,0.55)", border:"1px solid rgba(255,255,255,0.06)" }}>
-                <div className="font-mono text-[9px] uppercase tracking-[0.15em] text-slate-500 mb-3">// AI Wealth Score Breakdown</div>
-                <div className="space-y-3">
-                  {[
-                    { label:"Savings Discipline", value:Math.round(savingsRate*2), color:"#39FF14" },
-                    { label:"Budget Adherence",   value:net>=0?75:30,             color:"#00F0FF" },
-                    { label:"Transaction History",value:Math.min(txns.length*8,100), color:"#C778DD" },
-                  ].map((m,i)=>(
-                    <div key={m.label}>
-                      <div className="flex justify-between mb-1"><span className="text-sm text-slate-300">{m.label}</span><span className="font-mono text-xs" style={{ color:m.color }}>{m.value}/100</span></div>
-                      <div className="h-1.5 rounded-full overflow-hidden" style={{ background:"rgba(255,255,255,0.05)" }}>
-                        <motion.div className="h-full rounded-full" initial={{width:0}} animate={{width:`${m.value}%`}}
-                          transition={{delay:0.1+i*0.07,duration:0.9,ease:[0.22,1,0.36,1]}}
-                          style={{ background:`linear-gradient(90deg, ${m.color}, ${m.color}70)` }}/>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                <div className="font-mono text-[9px] uppercase tracking-[0.15em] text-slate-500 mb-3">// Recorded progress, not a financial health rating</div>
+                <p className="text-sm text-slate-300">Targets are illustrative and are not saved across sessions.</p>
               </div>
             </motion.div>
           )}
@@ -499,7 +500,7 @@ export default function Finance() {
               </div>
               <div>
                 <label className="text-[10px] font-mono text-slate-500 uppercase tracking-widest block mb-1.5">Amount (₹)</label>
-                <input data-testid="txn-amount" type="number" min="0" step="0.01" value={form.amount}
+                <input data-testid="txn-amount" type="text" inputMode="decimal" value={form.amount}
                   onChange={e=>setForm({...form,amount:e.target.value})} placeholder="0.00" className="input-cyber"/>
               </div>
               <div>
@@ -514,8 +515,12 @@ export default function Finance() {
                 <label className="text-[10px] font-mono text-slate-500 uppercase tracking-widest block mb-1.5">Date</label>
                 <input type="date" value={form.date} onChange={e=>setForm({...form,date:e.target.value})} className="input-cyber"/>
               </div>
+              {uncertain&&<div role="alert" className="text-xs text-amber-300">Previous submission unconfirmed. Refresh and check the ledger first.
+                <button type="button" className="neon-btn" onClick={()=>{setUncertain(false);setTab("overview");load();}}>Review records</button>
+              </div>}
+              {!validateEntry(form)&&<p className="text-xs text-slate-400">Enter a valid title, date and positive INR amount with at most two decimal places.</p>}
               <motion.button data-testid="txn-add" onClick={add} whileTap={{scale:0.96}}
-                disabled={adding||!form.title.trim()||!form.amount}
+                disabled={adding||uncertain||!validateEntry(form)}
                 className="neon-btn primary w-full justify-center mt-2">
                 {adding ? <><i className="fa-solid fa-spinner fa-spin text-[11px]"/> Adding…</> : <><i className="fa-solid fa-plus text-[11px]"/> Add Transaction</>}
               </motion.button>

@@ -26,12 +26,7 @@ class EventReq(BaseModel):
     color: str = "#00F0FF"
     description: str = ""
 
-class TxnReq(BaseModel):
-    title: str
-    amount: float
-    category: str = "general"
-    type: str = "expense"
-    date: str
+from core.transaction_entry import TxnReq
 
 class FileReq(BaseModel):
     name: str
