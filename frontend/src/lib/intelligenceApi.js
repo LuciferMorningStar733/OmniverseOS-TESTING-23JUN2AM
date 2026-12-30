@@ -22,7 +22,7 @@ export const projectsApi = {
   list:   ()              => api.get("/projects").then((r) => r.data),
   create: (data)          => api.post("/projects", data).then((r) => r.data),
   get:    (pid)           => api.get(`/projects/${pid}`).then((r) => r.data),
-  update: (pid, patch)    => api.patch(`/projects/${pid}`, patch).then((r) => r.data),
+  update: (pid, patch, expectedAuthScope) => api.patch(`/projects/${pid}`, patch, expectedAuthScope === undefined ? undefined : {expectedAuthScope}).then((r) => r.data),
   remove: (pid)           => api.delete(`/projects/${pid}`).then((r) => r.data),
 };
 

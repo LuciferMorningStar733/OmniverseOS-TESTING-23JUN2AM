@@ -11,6 +11,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import { projectsApi, decisionsApi } from "../lib/intelligenceApi";
+import useDocumentSaves from "../hooks/useDocumentSaves";
+import DocumentSaveStatus, {DraftRecovery} from "../components/DocumentSaveStatus";
+const writeProject=(id,patch,scope)=>projectsApi.update(id,patch,scope);
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -239,10 +242,12 @@ function DecisionModal({ projectId, decision, onSave, onClose }) {
 
   const update = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
+  const savingDecision=useRef(false);
   const save = async () => {
     if (!form.title.trim()) { toast.error("Title is required"); return; }
-    await onSave(form);
-    onClose();
+    if(savingDecision.current)return;
+    savingDecision.current=true;
+    try{if(await onSave(form))onClose();}finally{savingDecision.current=false;}
   };
 
   return (
@@ -436,76 +441,53 @@ function DecisionRow({ decision, onEdit, onDelete }) {
 }
 
 // ─── Project detail view ──────────────────────────────────────────────────────
-function ProjectDetail({ project, onUpdate, onDelete }) {
-  const [tab, setTab] = useState("overview");
-  const [form, setForm] = useState(project);
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [decisions, setDecisions] = useState([]);
-  const [loadingDecisions, setLoadingDecisions] = useState(false);
-  const [decisionModal, setDecisionModal] = useState(null); // null | "new" | decision object
-  const saveTimer = useRef(null);
-
-  // Sync form when project changes
-  useEffect(() => {
-    setForm(project);
-    setDirty(false);
-  }, [project]);
-
-  // Load decisions when tab switches
-  useEffect(() => {
-    if (tab === "decisions") {
-      setLoadingDecisions(true);
-      decisionsApi.list(project.id).then((d) => {
-        setDecisions(d);
-        setLoadingDecisions(false);
-      }).catch(() => setLoadingDecisions(false));
-    }
-  }, [tab, project.id]);
-
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      clearTimeout(saveTimer.current);
-    };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const update = (k, v) => {
-    setForm((f) => ({ ...f, [k]: v }));
-    setDirty(true);
-    clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => {
-      if (!mountedRef.current) return;
-      setSaving(true);
-      projectsApi.update(project.id, { [k]: v })
-        .then((updated) => { if (mountedRef.current) { onUpdate(updated); setDirty(false); } })
-        .catch(() => { if (mountedRef.current) toast.error("Save failed"); })
-        .finally(() => { if (mountedRef.current) setSaving(false); });
-    }, 800);
-  };
+function ProjectDetail({ project, onEdit, onDelete, queue }) {
+  const [tab,setTab]=useState("overview");
+  const form=project;
+  const [decisions,setDecisions]=useState([]);
+  const [loadingDecisions,setLoadingDecisions]=useState(false);
+  const [decisionsFailed,setDecisionsFailed]=useState(false);
+  const [decisionModal,setDecisionModal]=useState(null);
+  const mountedRef=useRef(false);
+  useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;};},[]);
+  useEffect(()=>{
+    if(tab!=="decisions")return;
+    let alive=true;setLoadingDecisions(true);setDecisionsFailed(false);
+    decisionsApi.list(project.id).then(d=>{
+      if(!alive)return;
+      if(!Array.isArray(d))throw new Error("Invalid decision list");
+      setDecisions(d);
+    }).catch(()=>{if(alive)setDecisionsFailed(true);}).finally(()=>{if(alive)setLoadingDecisions(false);});
+    return()=>{alive=false;};
+  },[tab,project.id]);
+  const update=(k,v)=>onEdit(project.id,{[k]:v});
 
   const saveDecision = async (data) => {
     try {
       if (data.id) {
         const updated = await decisionsApi.update(data.id, data);
+        if(!mountedRef.current||!queue.valid()||updated?.id!==data.id)throw new Error("Decision update unconfirmed");
         setDecisions((ds) => ds.map((d) => d.id === updated.id ? updated : d));
         toast.success("Decision updated");
       } else {
         const created = await decisionsApi.create({ ...data, project_id: project.id });
+        if(!mountedRef.current||!queue.valid()||!created?.id||created.project_id!==project.id)throw new Error("Decision creation unconfirmed");
         setDecisions((ds) => [created, ...ds]);
         toast.success("Decision logged");
       }
+      return true;
     } catch {
-      toast.error("Failed to save decision");
+      if(mountedRef.current)toast.error("Decision save unconfirmed. Check the list before retrying.");
+      return false;
     }
   };
 
-  const deleteDecision = async (did) => {
-    await decisionsApi.remove(did);
-    setDecisions((ds) => ds.filter((d) => d.id !== did));
-    toast.success("Decision removed");
+  const deleteDecision = async did=>{
+    try{const r=await decisionsApi.remove(did);
+      if(!mountedRef.current||!queue.valid())return;
+      if(r?.ok!==true)throw new Error("Delete unconfirmed");
+      setDecisions(ds=>ds.filter(d=>d.id!==did));toast.success("Decision removed");
+    }catch{if(mountedRef.current)toast.error("Decision removal unconfirmed; reopen the tab to check.");}
   };
 
   const TABS = [
@@ -549,15 +531,7 @@ function ProjectDetail({ project, onUpdate, onDelete }) {
               </div>
             )}
           </div>
-          {saving && (
-            <span style={{
-              fontSize: 10, color: "rgba(255,255,255,0.3)",
-              fontFamily: "'JetBrains Mono', monospace",
-            }}>
-              <i className="fa-solid fa-spinner fa-spin" style={{ marginRight: 4 }} />
-              saving…
-            </span>
-          )}
+          <DocumentSaveStatus status={queue.state(project.id)} onRetry={()=>void queue.flush(project.id)} />
         </div>
 
         {/* Tabs */}
@@ -661,7 +635,7 @@ function ProjectDetail({ project, onUpdate, onDelete }) {
                 fontSize: 12, color: "rgba(255,255,255,0.4)",
                 fontFamily: "'Outfit', sans-serif",
               }}>
-                {decisions.length} decision{decisions.length !== 1 ? "s" : ""} logged
+                {loadingDecisions||decisionsFailed?"Decision count unavailable":`${decisions.length} decision${decisions.length!==1?"s":""} logged`}
               </div>
               <button
                 onClick={() => setDecisionModal("new")}
@@ -685,7 +659,7 @@ function ProjectDetail({ project, onUpdate, onDelete }) {
                 <i className="fa-solid fa-spinner fa-spin"
                    style={{ color: "rgba(0,240,255,0.4)", fontSize: 20 }} />
               </div>
-            ) : decisions.length === 0 ? (
+            ) : decisionsFailed ? <div role="alert" className="text-xs text-red-300">Decisions unavailable. Reopen this tab to retry.</div> : decisions.length === 0 ? (
               <div style={{
                 padding: "40px 20px", textAlign: "center",
                 color: "rgba(255,255,255,0.2)",
@@ -781,7 +755,7 @@ function ProjectDetail({ project, onUpdate, onDelete }) {
             </div>
 
             <div style={{ borderTop: "1px solid rgba(255,0,60,0.15)", paddingTop: 20, marginTop: 32 }}>
-              <button onClick={() => onDelete(project.id)} style={{
+              <button onClick={() => onDelete(project.id)} disabled={queue.hasPending(project.id)} style={{
                 display: "flex", alignItems: "center", gap: 8,
                 padding: "9px 16px",
                 background: "rgba(255,0,60,0.05)",
@@ -1022,47 +996,53 @@ function NewProjectForm({ onSave, onCancel }) {
 
 // ─── Main App ─────────────────────────────────────────────────────────────────
 export default function ProjectDNA() {
-  const [projects, setProjects] = useState([]);
-  const [selected, setSelected] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [showNew, setShowNew] = useState(false);
-
-  const load = useCallback(() => {
-    setLoading(true);
-    projectsApi.list().then((p) => {
-      setProjects(p);
-      if (!selected && p.length > 0) setSelected(p[0]);
-      setLoading(false);
-    }).catch(() => setLoading(false));
-  }, [selected]);
-
-  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const createProject = async (data) => {
-    const p = await projectsApi.create(data);
-    setProjects((ps) => [p, ...ps]);
-    setSelected(p);
-    setShowNew(false);
-    toast.success("Project created");
+  const [records,setRecords]=useState([]);
+  const [selected,setSelected]=useState(null);
+  const [loading,setLoading]=useState(true);
+  const [loadFailed,setLoadFailed]=useState(false);
+  const [showNew,setShowNew]=useState(false);
+  const mounted=useRef(false),createLock=useRef(false),loadSeq=useRef(0),recordsOwner=useRef(null);
+  const {queue,revision}=useDocumentSaves("projects",writeProject,receipt=>{
+    setRecords(ps=>ps.map(p=>p.id===receipt.id?receipt:p));
+  },800);
+  const projects=useMemo(()=>recordsOwner.current===queue?records.map(p=>queue.overlay(p)):[],[records,queue,revision]); // eslint-disable-line react-hooks/exhaustive-deps
+  const load=useCallback(async()=>{
+    const request=++loadSeq.current;setLoading(true);setLoadFailed(false);
+    try{
+      const p=await projectsApi.list();
+      if(!mounted.current||!queue.valid()||request!==loadSeq.current)return;
+      if(!Array.isArray(p))throw new Error("Invalid project list");
+      recordsOwner.current=queue;setRecords(p);setSelected(s=>p.find(x=>x.id===s?.id)||p[0]||null);
+    }catch{if(mounted.current&&request===loadSeq.current)setLoadFailed(true);}
+    finally{if(mounted.current&&request===loadSeq.current)setLoading(false);}
+  },[queue]);
+  useEffect(()=>{mounted.current=true;void load();return()=>{mounted.current=false;};},[load]);
+  const createProject=async data=>{
+    if(createLock.current||!queue.valid())return;
+    createLock.current=true;
+    try{
+      const p=await projectsApi.create(data);
+      if(!mounted.current||!queue.valid())return;
+      if(!p?.id)throw new Error("Missing project receipt");
+      recordsOwner.current=queue;setRecords(ps=>[p,...ps]);setSelected(p);setShowNew(false);
+      toast.success("Project created");
+    }catch{if(mounted.current)toast.error("Project creation unconfirmed. Refresh before retrying.");}
+    finally{createLock.current=false;}
   };
-
-  const updateProject = (updated) => {
-    setProjects((ps) => ps.map((p) => p.id === updated.id ? updated : p));
-    setSelected(updated);
+  const updateProject=(id,patch)=>{if(!queue.enqueue(id,patch))toast.error("Save unavailable; sign in again.");};
+  const deleteProject=async pid=>{
+    if(queue.hasPending(pid)){toast.error("Save unsaved edits before deleting.");return;}
+    if(!queue.valid())return;
+    try{
+      const result=await projectsApi.remove(pid);
+      if(!mounted.current||!queue.valid())return;
+      if(result?.ok!==true)throw new Error("Missing delete receipt");
+      queue.forget(pid);setRecords(p=>p.filter(x=>x.id!==pid));
+      setSelected(s=>s?.id===pid?projects.find(p=>p.id!==pid)||null:s);
+      toast.success("Project deleted");
+    }catch{if(mounted.current)toast.error("Project deletion unconfirmed; refresh to check.");}
   };
-
-  const deleteProject = async (pid) => {
-    await projectsApi.remove(pid);
-    const next = projects.filter((p) => p.id !== pid);
-    setProjects(next);
-    setSelected(next[0] || null);
-    toast.success("Project deleted");
-  };
-
-  const activeProject = useMemo(
-    () => projects.find((p) => p.id === selected?.id) || null,
-    [projects, selected]
-  );
+  const activeProject=projects.find(p=>p.id===selected?.id)||null;
 
   return (
     <div style={{
@@ -1106,6 +1086,7 @@ export default function ProjectDNA() {
           </button>
         </div>
 
+        <DraftRecovery queue={queue} resource="projects" />
         {/* Project list */}
         <div style={{ flex: 1, overflowY: "auto", padding: "6px 0" }}>
           {loading ? (
@@ -1113,7 +1094,7 @@ export default function ProjectDNA() {
               <i className="fa-solid fa-spinner fa-spin"
                  style={{ color: "rgba(0,240,255,0.4)" }} />
             </div>
-          ) : projects.length === 0 && !showNew ? (
+          ) : loadFailed ? <button onClick={load} className="p-3 text-xs text-cyan-300">Projects unavailable · Retry</button> : projects.length === 0 && !showNew ? (
             <div style={{
               padding: "24px 16px", textAlign: "center",
               color: "rgba(255,255,255,0.2)", fontSize: 12,
@@ -1181,7 +1162,8 @@ export default function ProjectDNA() {
             >
               <ProjectDetail
                 project={activeProject}
-                onUpdate={updateProject}
+                onEdit={updateProject}
+                queue={queue}
                 onDelete={deleteProject}
               />
             </motion.div>

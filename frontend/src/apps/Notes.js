@@ -1,10 +1,13 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import GhostTextArea from "../components/GhostTextArea";
 import { motion, AnimatePresence } from "framer-motion";
-import { crud } from "../lib/api";
+import { api, crud } from "../lib/api";
+import useDocumentSaves from "../hooks/useDocumentSaves";
+import DocumentSaveStatus, {DraftRecovery} from "../components/DocumentSaveStatus";
 import { toast } from "sonner";
 
 const c = crud("notes");
+const writeNote = (id,patch,expectedAuthScope) => api.patch("/notes/"+encodeURIComponent(id),patch,{expectedAuthScope}).then(r=>r.data);
 
 const NOTE_COLORS = [
   { hex: "#00F0FF", label: "Cyan"    },
@@ -13,28 +16,6 @@ const NOTE_COLORS = [
   { hex: "#39FF14", label: "Green"   },
   { hex: "#C778DD", label: "Purple"  },
 ];
-
-/* ─────────────────────────────────────────────────────────────────────────────
-   Auto-save indicator
-   ───────────────────────────────────────────────────────────────────────────── */
-function SaveIndicator({ saving }) {
-  return (
-    <AnimatePresence>
-      {saving && (
-        <motion.span
-          key="saving"
-          initial={{ opacity: 0, scale: 0.85 }}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.85 }}
-          className="flex items-center gap-1 text-[10px] font-mono text-slate-500"
-        >
-          <i className="fa-solid fa-spinner fa-spin text-[9px]" />
-          Saving…
-        </motion.span>
-      )}
-    </AnimatePresence>
-  );
-}
 
 /* ─────────────────────────────────────────────────────────────────────────────
    Sidebar note item
@@ -93,7 +74,7 @@ function EmptyState({ onNew }) {
       <div>
         <div className="text-white/90 font-bold text-base mb-1">No Note Selected</div>
         <div className="text-slate-400 text-xs leading-relaxed">
-          Create structured notes and ideas. Saved notes automatically enrich your Cortex memory context and feed into Omniverse Mirror timeline reconstruction.
+          Create structured notes and ideas. Saved notes are available to your workspace and may be used by Cortex and Mirror where supported.
         </div>
       </div>
       <motion.button
@@ -138,59 +119,50 @@ function ColorSwatch({ color, isActive, onClick }) {
    Notes
    ───────────────────────────────────────────────────────────────────────────── */
 export default function Notes() {
-  const [notes, setNotes] = useState([]);
-  const [sel, setSel]     = useState(null);
-  const [saving, setSaving] = useState(false);
-  const saveTimer = useRef(null);
-
-  const load = useCallback(() =>
-    c.list().then((n) => {
-      setNotes(n);
-      setSel((s) => s ? (n.find((x) => x.id === s.id) || n[0] || null) : (n[0] || null));
-    }).catch(() => {
-      toast.error("Couldn't load notes — check your connection.");
-    })
-  , []);
-
-  useEffect(() => { load(); }, [load]);
-
-  const add = async () => {
-    const n = await c.create({
-      title: "Untitled",
-      content: "",
-      color: NOTE_COLORS[notes.length % NOTE_COLORS.length].hex,
-    });
-    setNotes((p) => [n, ...p]);
-    setSel(n);
+  const [records,setRecords]=useState([]);
+  const [selectedId,setSelectedId]=useState(null);
+  const [loading,setLoading]=useState(true);
+  const [loadFailed,setLoadFailed]=useState(false);
+  const [creating,setCreating]=useState(false);
+  const createLock=useRef(false),mounted=useRef(false),loadSeq=useRef(0),recordsOwner=useRef(null);
+  const {queue,revision}=useDocumentSaves("notes",writeNote,receipt=>{
+    setRecords(rs=>rs.map(r=>r.id===receipt.id?receipt:r));
+  },600);
+  const notes=useMemo(()=>recordsOwner.current===queue?records.map(r=>queue.overlay(r)):[],[records,queue,revision]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sel=notes.find(n=>n.id===selectedId)||null;
+  const load=useCallback(async()=>{
+    const request=++loadSeq.current;setLoading(true);setLoadFailed(false);
+    try{
+      const n=await c.list();
+      if(!mounted.current||!queue.valid()||request!==loadSeq.current)return;
+      if(!Array.isArray(n))throw new Error("Invalid note list");
+      recordsOwner.current=queue;setRecords(n);setSelectedId(id=>n.some(x=>x.id===id)?id:n[0]?.id||null);
+    }catch{if(mounted.current&&request===loadSeq.current){setLoadFailed(true);toast.error("Couldn't load notes — check your connection.");}}
+    finally{if(mounted.current&&request===loadSeq.current)setLoading(false);}
+  },[queue]);
+  useEffect(()=>{mounted.current=true;void load();return()=>{mounted.current=false;};},[load]);
+  const add=async()=>{
+    if(createLock.current||!queue.valid())return;
+    createLock.current=true;setCreating(true);
+    try{
+      const n=await c.create({title:"Untitled",content:"",color:NOTE_COLORS[notes.length%NOTE_COLORS.length].hex});
+      if(!mounted.current||!queue.valid())return;
+      if(!n?.id)throw new Error("Missing create receipt");
+      recordsOwner.current=queue;setRecords(p=>[n,...p]);setSelectedId(n.id);
+    }catch{if(mounted.current)toast.error("Note creation unconfirmed. Refresh before retrying.");}
+    finally{createLock.current=false;if(mounted.current)setCreating(false);}
   };
-
-  /* Debounced save — fires 600ms after last keystroke */
-  const save = useCallback((patch) => {
-    if (!sel) return;
-    const updated = { ...sel, ...patch };
-    setSel(updated);
-    setNotes((ns) => ns.map((x) => x.id === sel.id ? updated : x));
-
-    clearTimeout(saveTimer.current);
-    setSaving(true);
-    saveTimer.current = setTimeout(async () => {
-      try {
-        await c.update(sel.id, {
-          title:   updated.title,
-          content: updated.content,
-          color:   updated.color,
-        });
-      } finally {
-        setSaving(false);
-      }
-    }, 600);
-  }, [sel]);
-
-  const del = async (id) => {
-    await c.remove(id);
-    const next = notes.filter((n) => n.id !== id);
-    setNotes(next);
-    if (sel?.id === id) setSel(next[0] || null);
+  const save=patch=>{if(sel&&!queue.enqueue(sel.id,patch))toast.error("Save unavailable; sign in again.");};
+  const del=async id=>{
+    if(queue.hasPending(id)){toast.error("Save unsaved edits before deleting.");return;}
+    if(!queue.valid())return;
+    try{
+      const result=await c.remove(id);
+      if(!mounted.current||!queue.valid())return;
+      if(result?.ok!==true)throw new Error("Missing delete receipt");
+      queue.forget(id);setRecords(p=>p.filter(n=>n.id!==id));
+      setSelectedId(s=>s===id?notes.find(n=>n.id!==id)?.id||null:s);
+    }catch{if(mounted.current)toast.error("Note deletion unconfirmed; refresh to check.");}
   };
 
   const wordCount = sel?.content
@@ -222,6 +194,7 @@ export default function Notes() {
             data-testid="notes-new"
             whileTap={{ scale: 0.88 }}
             onClick={add}
+            disabled={creating||loading}
             className="w-7 h-7 rounded-xl flex items-center justify-center"
             style={{
               background: "rgba(0,240,255,0.08)",
@@ -234,6 +207,7 @@ export default function Notes() {
           </motion.button>
         </div>
 
+        <DraftRecovery queue={queue} resource="notes" />
         {/* Note list */}
         <div
           className="flex sm:flex-col overflow-x-auto sm:overflow-x-hidden overflow-y-visible sm:overflow-y-auto
@@ -241,7 +215,7 @@ export default function Notes() {
           style={{ WebkitOverflowScrolling: "touch" }}
         >
           <AnimatePresence initial={false}>
-            {notes.length === 0 ? (
+            {loading ? <div role="status" className="p-3 text-xs text-slate-400">Loading notes…</div> : loadFailed ? <button onClick={load} className="p-3 text-xs text-cyan-300">Notes unavailable · Retry</button> : notes.length === 0 ? (
               <motion.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
@@ -254,7 +228,7 @@ export default function Notes() {
                 key={n.id}
                 note={n}
                 isSelected={sel?.id === n.id}
-                onClick={() => setSel(n)}
+                onClick={() => setSelectedId(n.id)}
               />
             ))}
           </AnimatePresence>
@@ -298,11 +272,12 @@ export default function Notes() {
                   ))}
                 </div>
 
-                <SaveIndicator saving={saving} />
+                <DocumentSaveStatus status={queue.state(sel.id)} onRetry={()=>void queue.flush(sel.id)} />
 
                 <motion.button
                   whileTap={{ scale: 0.85 }}
                   onClick={() => del(sel.id)}
+                  disabled={queue.hasPending(sel.id)}
                   className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0"
                   style={{ color: "#FF003C" }}
                   title="Delete note"

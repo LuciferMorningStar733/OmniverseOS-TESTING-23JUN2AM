@@ -25,6 +25,7 @@ export function getAuthToken() {
 }
 
 export function setAuthToken(token) {
+  const previous = getAuthToken();
   try {
     if (token) {
       localStorage.setItem("omniverse_token", token);
@@ -33,6 +34,7 @@ export function setAuthToken(token) {
       localStorage.removeItem("omniverse_token");
       delete api.defaults.headers.common["Authorization"];
     }
+    if (previous !== getAuthToken() && typeof window !== "undefined") window.dispatchEvent(new Event("omniverse:auth-changed"));
   } catch (err) {
     console.warn("[Auth] Failed to update localStorage token:", err);
   }
@@ -46,6 +48,11 @@ if (initialToken) {
 
 api.interceptors.request.use((cfg) => {
   const token = getAuthToken();
+  if (Object.prototype.hasOwnProperty.call(cfg,"expectedAuthScope")) {
+    const expected=cfg.expectedAuthScope;
+    delete cfg.expectedAuthScope;
+    if(!expected||expected!==token)throw new Error("Editor session changed before save");
+  }
   if (token) {
     cfg.headers.Authorization = `Bearer ${token}`;
   } else {

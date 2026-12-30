@@ -2991,6 +2991,8 @@ app.include_router(agents_router, prefix="/api")
 app.include_router(system_router, prefix="/api")
 app.include_router(create_analytics_activity_router(db, get_current_user, rate_limit), prefix="/api")
 app.include_router(create_workspace_files_router(db, get_current_user, rate_limit), prefix="/api")
+from routers.note_patch import create_note_patch_router
+app.include_router(create_note_patch_router(db, get_current_user), prefix="/api")
 
 _cors_env = os.environ.get("CORS_ORIGINS", "").strip()
 if IS_PRODUCTION:
