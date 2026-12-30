@@ -1,8 +1,7 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   getMirrorHistoricalTimeline,
-  getMirrorPresentAnalysis,
   getMirrorFutureTrajectories,
   getDigitalTwinSystemPrompt,
   getParallelLifeSimulator,
@@ -10,18 +9,19 @@ import {
   getSelfContradictionEngine,
   getPersonalCausalUniverse,
   getCognitiveShadow,
-  getDecisionTimeTravel,
   getPersonalRedTeam,
   getIdentityDriftEngine,
   getForgottenIntelligenceEngine,
   getImpossibleQuestionEngine,
   runLiveMirrorSimulation,
+  runMirrorFollowup,
+  getAggregatedUserData,
+  loadMirrorEvidence,
 } from "../lib/cortexMirrorEngine";
 
 export default function OmniverseMirror() {
   const [activeTab, setActiveTab] = useState("impossible"); // "impossible" | "past" | "present" | "future" | "causal"
   const [chatModal, setChatModal] = useState(null); // { mode: "past" | "future" | "3way", trajectoryId?: string }
-  const [evidenceModal, setEvidenceModal] = useState(null);
   const [contradictionModal, setContradictionModal] = useState(false);
   const [signatureModal, setSignatureModal] = useState(false);
   const [chatMessages, setChatMessages] = useState([]);
@@ -33,22 +33,39 @@ export default function OmniverseMirror() {
   const [liveSimulation, setLiveSimulation] = useState(null);
   const [isSimulating, setIsSimulating] = useState(false);
 
-  const { timeline, eras } = useMemo(() => {
-    const res = getMirrorHistoricalTimeline();
-    return Array.isArray(res) ? { timeline: res, eras: [] } : res;
-  }, []);
-  const presentData = useMemo(() => getMirrorPresentAnalysis(), []);
-  const trajectories = useMemo(() => getMirrorFutureTrajectories(), []);
-  const parallelData = useMemo(() => getParallelLifeSimulator(), []);
-  const counterfactualData = useMemo(() => getPersonalCounterfactualMemory(), []);
-  const contradictionData = useMemo(() => getSelfContradictionEngine(), []);
-  const causalData = useMemo(() => getPersonalCausalUniverse(), []);
-  const cognitiveShadowData = useMemo(() => getCognitiveShadow(), []);
-  const timeTravelData = useMemo(() => getDecisionTimeTravel(), []);
-  const redTeamData = useMemo(() => getPersonalRedTeam(), []);
-  const identityData = useMemo(() => getIdentityDriftEngine(), []);
-  const forgottenData = useMemo(() => getForgottenIntelligenceEngine(), []);
-  const impossibleData = useMemo(() => getImpossibleQuestionEngine(), []);
+  // Load the same authenticated data used by Tasks, Notes and Cortex.
+  const [evidence, setEvidence] = useState(() => getAggregatedUserData());
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [loadingEvidence, setLoadingEvidence] = useState(true);
+  const simSequence = useRef(0), chatSequence = useRef(0);
+  const simBusy = useRef(false), chatBusy = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingEvidence(true);
+    loadMirrorEvidence().then(result => {
+      if (active) { setEvidence(result); setLoadingEvidence(false); }
+    }).catch(() => {
+      if (active) {
+        setEvidence(getAggregatedUserData({sources:{memories:"unavailable", tasks:"unavailable", notes:"unavailable"}}));
+        setLoadingEvidence(false);
+      }
+    });
+    return () => { active = false; };
+  }, [refreshVersion]);
+  useEffect(() => () => { simSequence.current++; chatSequence.current++; }, []);
+
+  const { eras } = useMemo(() => getMirrorHistoricalTimeline(evidence), [evidence]);
+  const trajectories = useMemo(() => getMirrorFutureTrajectories(evidence), [evidence]);
+  const parallelData = useMemo(() => getParallelLifeSimulator("", evidence), [evidence]);
+  const counterfactualData = useMemo(() => getPersonalCounterfactualMemory(evidence), [evidence]);
+  const contradictionData = useMemo(() => getSelfContradictionEngine(evidence), [evidence]);
+  const causalData = useMemo(() => getPersonalCausalUniverse(evidence), [evidence]);
+  const cognitiveShadowData = useMemo(() => getCognitiveShadow(evidence), [evidence]);
+  const redTeamData = useMemo(() => getPersonalRedTeam(evidence), [evidence]);
+  const identityData = useMemo(() => getIdentityDriftEngine(evidence), [evidence]);
+  const forgottenData = useMemo(() => getForgottenIntelligenceEngine(evidence), [evidence]);
+  const impossibleData = useMemo(() => getImpossibleQuestionEngine(evidence), [evidence]);
 
   // Theme accents
   const modeAccent =
@@ -60,76 +77,82 @@ export default function OmniverseMirror() {
 
   const modeGlow = `${modeAccent}30`;
 
+  const updateScenario = (value) => {
+    simSequence.current++;
+    simBusy.current = false;
+    setCustomScenarioInput(value);
+    setLiveSimulation(null);
+    setIsSimulating(false);
+  };
+
   const handleSimulateScenario = async (e) => {
     e?.preventDefault?.();
     const scenario = customScenarioInput.trim();
-    if (!scenario || isSimulating) return;
+    if (!scenario || simBusy.current) return;
+    const request = ++simSequence.current;
+    simBusy.current = true;
     setIsSimulating(true);
+    setLiveSimulation(null);
     try {
-      const res = await runLiveMirrorSimulation(scenario, "future", []);
-      if (res) {
-        setLiveSimulation(res);
-      }
-    } catch (err) {
-      console.warn("Live mirror simulation failed:", err);
+      const res = await runLiveMirrorSimulation(scenario, "future", [], evidence);
+      if (request === simSequence.current) setLiveSimulation(res);
+    } catch {
+      if (request === simSequence.current) setLiveSimulation({scenario,source:"unavailable"});
     } finally {
-      setIsSimulating(false);
+      if (request === simSequence.current) {
+        simBusy.current = false;
+        setIsSimulating(false);
+      }
     }
   };
 
-  const openDigitalTwinChat = (mode, trajectoryId = "traj-peak") => {
-    const initialGreeting =
-      mode === "past"
-        ? "Hey, I'm Past Self reconstructed from your historical records. What do you want to reflect on?"
-        : mode === "3way"
-        ? "Temporal Identity Session active: Past You (June 2026), Present You (August 2026), and Future You (September 2026) are online."
-        : "Greetings from a projected future trajectory. Ask me strategic questions about your current path.";
+  const closeTwinChat = () => {
+    chatSequence.current++;
+    chatBusy.current = false;
+    setIsThinking(false);
+    setChatModal(null);
+  };
 
+  const openDigitalTwinChat = (mode, trajectoryId = "traj-peak") => {
+    chatSequence.current++;
+    chatBusy.current = false;
+    setIsThinking(false);
+    setChatInput("");
+    const initialGreeting = mode === "past"
+      ? "Past Self is a reconstruction from recorded evidence, not a real memory."
+      : mode === "3way"
+      ? "Temporal Identity Session: three hypothetical perspectives, not actual past or future selves."
+      : "Future Self is a conditional thought experiment, not a forecast.";
     setChatMessages([{ sender: "twin", text: initialGreeting }]);
     setChatModal({ mode, trajectoryId });
   };
 
   const handleSendChat = async () => {
-    if (!chatInput.trim() || isThinking) return;
-    const userText = chatInput;
+    if (!chatInput.trim() || chatBusy.current || !chatModal) return;
+    const request = ++chatSequence.current;
+    chatBusy.current = true;
+    const userText = chatInput.trim();
     setChatMessages((prev) => [...prev, { sender: "user", text: userText }]);
     setChatInput("");
     setIsThinking(true);
-
     try {
-      const { cognitiveApi } = await import("../lib/api");
-      const systemPrompt = getDigitalTwinSystemPrompt(chatModal?.mode, chatModal?.trajectoryId);
-      const res = await cognitiveApi.toolFollowup({
+      const reply = await runMirrorFollowup({
         tool: "OmniverseMirror",
-        context: systemPrompt,
+        context: getDigitalTwinSystemPrompt(chatModal.mode, chatModal.trajectoryId, evidence),
         message: userText,
-        history: chatMessages.map((m) => ({
-          role: m.sender === "user" ? "user" : "assistant",
-          content: m.text,
+        history: chatMessages.filter(m => !m.unavailable).map(m => ({
+          role: m.sender === "user" ? "user" : "assistant", content: m.text,
         })),
       });
-
-      let reply = "";
-      if (typeof res === "string") {
-        reply = res;
-      } else if (res?.reply) {
-        reply = res.reply;
-      } else {
-        reply = `Digital Twin: Grounding my thoughts in your actual historical records: staying focused on your active milestone yields the highest strategic clarity.`;
-      }
-      setChatMessages((prev) => [...prev, { sender: "twin", text: reply }]);
-    } catch (err) {
-      let reply = "";
-      if (chatModal?.mode === "past") {
-        reply = `Past Self: Based on June records, we focused heavily on building core architecture. Seeing our current progress proves the effort was worth it.`;
-      } else if (chatModal?.mode === "3way") {
-        reply = `[PAST YOU]: We started with desktop window management.\n[PRESENT YOU]: Now we're executing Apple-level evidence grounding.\n[FUTURE YOU]: Maintain 100% daily task resolution for a flawless launch.`;
-      } else {
-        reply = `Future Self: Looking back from 6 months ahead, locking feature scope today guarantees a September 1st release.`;
-      }
-      setChatMessages((prev) => [...prev, { sender: "twin", text: reply }]);
+      if (request === chatSequence.current) setChatMessages(prev => [...prev, { sender: "twin",
+        text: reply || "Twin response unavailable. No new insight generated.", unavailable: !reply }]);
+    } catch {
+      if (request === chatSequence.current) setChatMessages(prev => [...prev, {sender:"twin",text:"Twin response unavailable. No new insight generated.",unavailable:true}]);
     } finally {
-      setIsThinking(false);
+      if (request === chatSequence.current) {
+        chatBusy.current = false;
+        setIsThinking(false);
+      }
     }
   };
 
@@ -266,6 +289,14 @@ export default function OmniverseMirror() {
         </button>
       </div>
 
+      <div style={{padding:"6px 20px",display:"flex",alignItems:"center",gap:10,fontSize:10,color:"rgba(255,255,255,0.65)"}}>
+        <span role="status">{loadingEvidence ? "Loading workspace records…" :
+          ["memories","tasks","notes"].map(key => key + ": " + (["unavailable","not loaded"].includes(evidence.sources[key]) ?
+            evidence.sources[key] : evidence[key].length + " listed" + (evidence.sources[key] === "up to 500 records" ? " (limit reached)" : ""))).join(" · ")}</span>
+        <button type="button" onClick={() => setRefreshVersion(v => v+1)} disabled={loadingEvidence}
+          style={{background:"transparent",border:"1px solid rgba(0,240,255,0.35)",color:"#00F0FF",borderRadius:6,padding:"3px 8px",cursor:"pointer"}}>Refresh evidence</button>
+      </div>
+
       {/* Body Content */}
       <div style={{ flex: 1, padding: 20, overflowY: "auto" }}>
         <AnimatePresence mode="wait">
@@ -289,7 +320,7 @@ export default function OmniverseMirror() {
                 </p>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, fontSize: 12, fontFamily: "monospace" }}>
                   <div style={{ padding: 12, borderRadius: 10, background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)" }}>
-                    <span style={{ color: "rgba(255,255,255,0.4)" }}>Key Observed Pattern:</span>
+                    <span style={{ color: "rgba(255,255,255,0.4)" }}>Evidence assessment:</span>
                     <div style={{ color: "#39FF14", fontWeight: 700, marginTop: 4 }}>{impossibleData.signatureAnswer.keyPattern}</div>
                   </div>
                   <div style={{ padding: 12, borderRadius: 10, background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)" }}>
@@ -316,7 +347,7 @@ export default function OmniverseMirror() {
                 <div style={{ display: "flex", alignItems: "center", justifyBetween: "space-between", marginBottom: 12 }}>
                   <div>
                     <div style={{ fontSize: 11, fontFamily: "monospace", color: "#F59E0B" }}>2. 🥈 PERSONAL COUNTERFACTUAL MEMORY</div>
-                    <h3 style={{ fontSize: 16, fontWeight: 700, margin: "2px 0" }}>Personal Butterfly Effect Graph</h3>
+                    <h3 style={{ fontSize: 16, fontWeight: 700, margin: "2px 0" }}>Personal Butterfly Effect · evidence guide</h3>
                   </div>
                   <button
                     onClick={() => openDigitalTwinChat("3way")}
@@ -363,6 +394,8 @@ export default function OmniverseMirror() {
                         <div style={{ fontSize: 14, fontWeight: 700 }}>{era.name}</div>
                         <div style={{ fontSize: 11, color: "#F59E0B", margin: "2px 0 6px", fontFamily: "monospace" }}>{era.dateRange}</div>
                         <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)" }}>{era.summary}</div>
+                        {era.items.slice(0,3).map(item => <div key={item.id} style={{fontSize:11,marginTop:5,color:"rgba(255,255,255,0.75)"}}>{item.title} · {item.dateStr}</div>)}
+                        {era.items.length > 3 && <div style={{fontSize:10,opacity:.65}}>+{era.items.length-3} more recorded entries</div>}
                       </div>
                     ))}
                   </div>
@@ -423,12 +456,12 @@ export default function OmniverseMirror() {
               {/* 8. Identity Drift Engine */}
               <div className="glass-panel" style={{ padding: 18, borderColor: "rgba(0,240,255,0.25)" }}>
                 <div style={{ fontSize: 11, fontFamily: "monospace", color: "#00F0FF" }}>8. 🪞 IDENTITY DRIFT ENGINE</div>
-                <h4 style={{ fontSize: 15, fontWeight: 700, margin: "4px 0" }}>Living Identity Map</h4>
+                <h4 style={{ fontSize: 15, fontWeight: 700, margin: "4px 0" }}>Record Mix · identity drift not established</h4>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, margin: "10px 0" }}>
                   {identityData.profileBreakdown.map((item) => (
                     <div key={item.archetype} style={{ padding: 10, borderRadius: 8, background: "rgba(255,255,255,0.03)" }}>
                       <div style={{ fontSize: 12, fontWeight: 700 }}>{item.archetype}</div>
-                      <div style={{ fontSize: 11, fontFamily: "monospace", color: "#00F0FF" }}>{item.bar} {item.level}%</div>
+                      <div style={{ fontSize: 11, fontFamily: "monospace", color: "#00F0FF" }}>{item.bar} {item.level == null ? "Not assessed" : item.level + "%"}</div>
                     </div>
                   ))}
                 </div>
@@ -453,7 +486,7 @@ export default function OmniverseMirror() {
                 <div className="glass-panel" style={{ padding: 18, borderColor: "rgba(168,85,247,0.3)" }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                     <div style={{ fontSize: 11, fontFamily: "monospace", color: "#A855F7" }}>1. 🥇 PARALLEL LIFE SIMULATOR</div>
-                    <span style={{ fontSize: 10, color: "#39FF14", background: "rgba(57,255,20,0.1)", padding: "2px 6px", borderRadius: 4 }}>LIVE AI ENGINE</span>
+                    <span style={{ fontSize: 10, color: "#39FF14", background: "rgba(57,255,20,0.1)", padding: "2px 6px", borderRadius: 4 }}>{isSimulating ? "SIMULATING" : liveSimulation?.source === "provider" ? "CONDITIONAL AI" : liveSimulation?.source === "partial" ? "PARTIAL AI" : liveSimulation ? "UNAVAILABLE" : "READY TO SIMULATE"}</span>
                   </div>
                   <h4 style={{ fontSize: 15, fontWeight: 700, margin: "4px 0" }}>
                     {liveSimulation ? `Branch: ${liveSimulation.scenario}` : "Alternate Lifeline Branch"}
@@ -464,7 +497,8 @@ export default function OmniverseMirror() {
                     <input
                       type="text"
                       value={customScenarioInput}
-                      onChange={(e) => setCustomScenarioInput(e.target.value)}
+                      onChange={(e) => updateScenario(e.target.value)}
+                      maxLength={5000}
                       placeholder="Simulate custom counterfactual decision..."
                       style={{
                         flex: 1,
@@ -496,7 +530,7 @@ export default function OmniverseMirror() {
                   </form>
 
                   <div style={{ fontSize: 11, color: "rgba(255,255,255,0.85)", margin: "6px 0" }}>
-                    30-Day Projection: {liveSimulation ? liveSimulation.day30Outcome : parallelData.simulatedBranch.day30Outcome}
+                    30-Day Projection: {liveSimulation ? (liveSimulation.day30Outcome || "No 30-day outcome available.") : parallelData.simulatedBranch.day30Outcome}
                   </div>
                   {liveSimulation?.day90Outcome && (
                     <div style={{ fontSize: 11, color: "rgba(255,255,255,0.7)", margin: "4px 0" }}>
@@ -504,7 +538,7 @@ export default function OmniverseMirror() {
                     </div>
                   )}
                   <div style={{ display: "flex", gap: 12, fontSize: 10, fontFamily: "monospace", color: "rgba(255,255,255,0.5)", marginTop: 6 }}>
-                    <span>Probability: {liveSimulation ? (liveSimulation.projectedProbability || liveSimulation.confidence) : parallelData.simulatedBranch.projectedProbability}</span>
+                    <span>Probability: not quantified · hypothetical, not a forecast</span>
                     {liveSimulation?.keyDivergence && <span style={{ color: "#A855F7" }}>Inflection: {liveSimulation.keyDivergence}</span>}
                   </div>
                 </div>
@@ -527,7 +561,7 @@ export default function OmniverseMirror() {
                 {trajectories.map((t) => (
                   <div key={t.id} className="glass-card" style={{ padding: 16, borderTop: `3px solid ${t.color}` }}>
                     <div style={{ fontSize: 14, fontWeight: 700 }}>{t.name}</div>
-                    <div style={{ fontSize: 11, color: t.color, margin: "2px 0 6px", fontFamily: "monospace" }}>{t.probability} · {t.projectedLaunchDate}</div>
+                    <div style={{ fontSize: 11, color: t.color, margin: "2px 0 6px", fontFamily: "monospace" }}>Hypothetical · no verified date</div>
                     <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)" }}>{t.summary}</div>
                   </div>
                 ))}
@@ -548,7 +582,7 @@ export default function OmniverseMirror() {
               {/* 4. Personal Causal Universe */}
               <div className="glass-panel" style={{ padding: 20, borderColor: "rgba(251,146,60,0.3)" }}>
                 <div style={{ fontSize: 11, fontFamily: "monospace", color: "#FB923C" }}>4. 🌌 PERSONAL CAUSAL UNIVERSE</div>
-                <h3 style={{ fontSize: 16, fontWeight: 700, margin: "4px 0" }}>Motivation & Decision Causal Graph</h3>
+                <h3 style={{ fontSize: 16, fontWeight: 700, margin: "4px 0" }}>Recorded Items · causal links unverified</h3>
                 <div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "12px 0" }}>
                   {causalData.causalNodes.map((n) => (
                     <div key={n.id} style={{ padding: "8px 12px", borderRadius: 8, background: "rgba(251,146,60,0.12)", border: "1px solid rgba(251,146,60,0.3)" }}>
@@ -565,7 +599,7 @@ export default function OmniverseMirror() {
               {/* 9. Forgotten Intelligence Engine */}
               <div className="glass-panel" style={{ padding: 20, borderColor: "rgba(0,240,255,0.25)" }}>
                 <div style={{ fontSize: 11, fontFamily: "monospace", color: "#00F0FF" }}>9. 🌐 FORGOTTEN INTELLIGENCE ENGINE</div>
-                <h3 style={{ fontSize: 16, fontWeight: 700, margin: "4px 0" }}>Discovered Forgotten Knowledge</h3>
+                <h3 style={{ fontSize: 16, fontWeight: 700, margin: "4px 0" }}>Saved Knowledge to Revisit</h3>
                 <div style={{ fontSize: 12, color: "#00F0FF", margin: "4px 0 12px" }}>{forgottenData.summary}</div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
                   {forgottenData.discoveredItems.map((item, idx) => (
@@ -721,11 +755,11 @@ export default function OmniverseMirror() {
                     : "Chat with Future Self"}
                 </div>
                 <div style={{ fontSize: 10, fontFamily: "monospace", color: "rgba(255,255,255,0.4)" }}>
-                  Grounded in Cortex memories & local task history
+                  Conditional role-play from listed records
                 </div>
               </div>
             </div>
-            <button onClick={() => setChatModal(null)} style={{ background: "transparent", border: "none", color: "rgba(255,255,255,0.5)", fontSize: 18, cursor: "pointer" }}>
+            <button onClick={closeTwinChat} aria-label="Close twin chat" style={{ background: "transparent", border: "none", color: "rgba(255,255,255,0.5)", fontSize: 18, cursor: "pointer" }}>
               <i className="fa-solid fa-xmark" />
             </button>
           </div>
@@ -763,11 +797,13 @@ export default function OmniverseMirror() {
               className="input-cyber"
               placeholder="Ask your temporal identity anything..."
               value={chatInput}
+              maxLength={5000}
               onChange={(e) => setChatInput(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && handleSendChat()}
             />
             <button
               onClick={handleSendChat}
+              disabled={isThinking || !chatInput.trim()}
               style={{
                 padding: "0 20px",
                 borderRadius: 10,
