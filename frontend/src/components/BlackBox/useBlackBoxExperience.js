@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
 import {
   analyzeTypingSignals,
   getCoreProblemNodes,
@@ -8,10 +8,11 @@ import {
   getFutureCollisionModel,
   getOmniverseVerdictPhased,
   runLiveBlackBoxAnalysis,
+  blackBoxAnalysisLabel,
 } from "../../lib/cortexBlackBoxEngine";
 
 export function useBlackBoxExperience() {
-  const [inputText, setInputText] = useState("");
+  const [inputText, setInputTextState] = useState("");
   const [phase, setPhase] = useState(0); // 0: Confession, 1: Core Node, 2: Spatial Map, 3: Collision, 4: Hidden Gravity, 5: Future Collision, 6: Verdict
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [selectedReality, setSelectedReality] = useState("optimal");
@@ -19,62 +20,46 @@ export function useBlackBoxExperience() {
   const [selectedFutureB, setSelectedFutureB] = useState("optimalExec");
   const [dynamicAiData, setDynamicAiData] = useState(null);
 
-  const typingAnalysis = useMemo(() => analyzeTypingSignals(inputText), [inputText]);
-  const coreNodes = useMemo(() => {
-    if (dynamicAiData?.orbitingNodes?.length) {
-      return {
-        coreTitle: dynamicAiData.coreTitle || inputText.slice(0, 45),
-        orbitingNodes: dynamicAiData.orbitingNodes,
-      };
-    }
-    return getCoreProblemNodes(inputText);
-  }, [inputText, dynamicAiData]);
+  const requestSerial = useRef(0);
+  const pendingRequest = useRef(false);
 
-  const realities = useMemo(() => {
-    if (dynamicAiData?.realities?.length) {
-      return { realities: dynamicAiData.realities };
-    }
-    return getOmniverseRealities(inputText);
-  }, [inputText, dynamicAiData]);
-
-  const agentCollisions = useMemo(() => {
-    if (dynamicAiData?.collisions?.length) {
-      return { exchanges: dynamicAiData.collisions };
-    }
-    return getIntelligenceCollisions(inputText);
-  }, [inputText, dynamicAiData]);
-
-  const hiddenGravity = useMemo(() => {
-    if (dynamicAiData?.hiddenCenterOfGravity) {
-      const hc = dynamicAiData.hiddenCenterOfGravity;
-      return {
-        statedQuestion: hc.statedQuestion || inputText.slice(0, 60),
-        hiddenInsight: hc.unspokenTruth || hc.actualTension,
-        whyItMatters: hc.inflectionPoint || hc.evidenceAnchor,
-      };
-    }
-    return getHiddenCenterOfGravity(inputText);
-  }, [inputText, dynamicAiData]);
-
-  const futureModel = useMemo(() => getFutureCollisionModel(inputText), [inputText]);
-  const verdictData = useMemo(() => getOmniverseVerdictPhased(inputText), [inputText]);
-
-  const submitConfession = async () => {
-    if (!inputText.trim() || isTransitioning) return;
-    setIsTransitioning(true);
-    try {
-      const res = await runLiveBlackBoxAnalysis(inputText, { source: "TheBlackBoxExperience" });
-      if (res) {
-        setDynamicAiData(res);
-      }
-    } catch (err) {
-      console.warn("Live Black Box AI call failed:", err);
-    } finally {
-      setIsTransitioning(false);
-      setPhase(1); // Advance to Core Node Emergence
-    }
+  const setInputText = (value) => {
+    requestSerial.current += 1;
+    pendingRequest.current = false;
+    setInputTextState(value);
+    setDynamicAiData(null);
+    setIsTransitioning(false);
   };
 
+  const typingAnalysis = useMemo(() => analyzeTypingSignals(inputText), [inputText]);
+  const coreNodes = useMemo(() => getCoreProblemNodes(inputText, dynamicAiData), [inputText, dynamicAiData]);
+  const realities = useMemo(() => getOmniverseRealities(inputText, dynamicAiData), [inputText, dynamicAiData]);
+  const agentCollisions = useMemo(() => getIntelligenceCollisions(inputText, dynamicAiData), [inputText, dynamicAiData]);
+  const hiddenGravity = useMemo(() => getHiddenCenterOfGravity(inputText, dynamicAiData), [inputText, dynamicAiData]);
+  const futureModel = useMemo(() => getFutureCollisionModel(inputText, dynamicAiData), [inputText, dynamicAiData]);
+  const verdictData = useMemo(() => getOmniverseVerdictPhased(inputText, dynamicAiData), [inputText, dynamicAiData]);
+  const analysisLabel = blackBoxAnalysisLabel(dynamicAiData);
+
+  const submitConfession = async () => {
+    const snapshot = inputText.trim();
+    if (!snapshot || pendingRequest.current) return;
+    const ticket = ++requestSerial.current;
+    pendingRequest.current = true;
+    setDynamicAiData(null);
+    setIsTransitioning(true);
+    try {
+      const result = await runLiveBlackBoxAnalysis(snapshot, { source: "TheBlackBoxExperience" });
+      if (ticket === requestSerial.current) setDynamicAiData(result || null);
+    } catch {
+      if (ticket === requestSerial.current) setDynamicAiData(null);
+    } finally {
+      if (ticket === requestSerial.current) {
+        pendingRequest.current = false;
+        setIsTransitioning(false);
+        setPhase(1); // Preserve the cinematic phase flow even on unavailable AI.
+      }
+    }
+  };
 
   const nextPhase = () => {
     setPhase((prev) => Math.min(prev + 1, 6));
@@ -87,6 +72,9 @@ export function useBlackBoxExperience() {
   const resetExperience = () => {
     setPhase(0);
     setInputText("");
+    setSelectedReality("optimal");
+    setSelectedFutureA("statusQuo");
+    setSelectedFutureB("optimalExec");
   };
 
   return {
@@ -112,5 +100,6 @@ export function useBlackBoxExperience() {
     hiddenGravity,
     futureModel,
     verdictData,
+    analysisLabel,
   };
 }

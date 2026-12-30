@@ -1,140 +1,130 @@
 /* ── The Black Box Cinematic Intelligence Engine ─────────────────────────── */
+// The seven cinematic stages are presentation, not evidence of reasoning.
+// Keep their visual metadata stable; never invent probability or a finding
+// when the provider response is incomplete or unavailable.
+const clean = (value, max = 600) => typeof value === "string" ? value.trim().slice(0, max) : "";
+const findRow = (rows, key, value) => Array.isArray(rows) ? rows.find(row => row && row[key] === value) : undefined;
+const promptText = (input = "") => clean(input, 5000);
+const excerpt = (input, limit = 100) => {
+  const text = promptText(input);
+  return text ? text.slice(0, limit) + (text.length > limit ? "…" : "") : "No dilemma supplied";
+};
+const validAnalysis = (data) => data && typeof data === "object" && data.analysisStatus !== "unavailable" &&
+  // Compatibility with the prior backend. Its exact fallback template is
+  // not evidence and must never be presented as a real analysis.
+  data.synthesis?.recommendedAction !== "Commit exclusively to the optimal trajectory and execute the first concrete step today."
+  ? data : null;
 
-/**
- * Phase 1: Live typing signal analysis
- */
 export function analyzeTypingSignals(input = "") {
-  const text = input.trim();
+  const text = promptText(input);
   const wordCount = text ? text.split(/\s+/).length : 0;
-  const lower = text.toLowerCase();
-
   const signals = [];
-  if (wordCount > 0) signals.push("SIGNAL DETECTED");
-  if (lower.includes("should i") || lower.includes("or") || lower.includes("versus")) signals.push("DECISION TENSION DETECTED");
-  if (lower.includes("build") || lower.includes("code") || lower.includes("app")) signals.push("TECHNICAL SPECIFICATION INDEXED");
-  if (lower.includes("quit") || lower.includes("delay") || lower.includes("fail")) signals.push("CONTRADICTION FOUND");
-  if (wordCount >= 5) signals.push("3 ASSUMPTIONS FORMING");
-  if (wordCount >= 10) signals.push("CAUSAL GRAPH INITIALIZING");
-
+  if (wordCount) signals.push("SIGNAL DETECTED");
+  if (/\b(should i|or|versus|vs)\b/i.test(text)) signals.push("POSSIBLE DECISION QUESTION");
+  if (/\b(build|code|app|software)\b/i.test(text)) signals.push("TECHNICAL TOPIC DETECTED");
+  if (/\b(quit|delay|fail|risk)\b/i.test(text)) signals.push("POSSIBLE RISK MENTIONED");
+  if (wordCount >= 5) signals.push("CONTEXT READY FOR ANALYSIS");
+  if (wordCount >= 10) signals.push("SCENARIO DETAIL DETECTED");
   return { wordCount, signals: signals.length ? signals : ["AWAITING INPUT SIGNAL"] };
 }
 
-/**
- * Phase 2: Orbiting Core Problem Nodes
- */
-export function getCoreProblemNodes(input = "") {
-  const text = input.trim() || "General Strategic Problem";
-  const coreTitle = text.slice(0, 45) + (text.length > 45 ? "..." : "");
+const NODE_META = [
+  ["goal", "DECLARED GOAL", "#00F0FF", "What outcome is the user asking for?"],
+  ["fear", "FEAR NODE", "#FF003C", "What loss or risk is explicitly stated?"],
+  ["assumption", "UNTESTED ASSUMPTION", "#F59E0B", "Which assumption needs independent verification?"],
+  ["constraint", "REAL CONSTRAINT", "#FB923C", "Which budget, time or other constraint is known?"],
+  ["unknown", "CRITICAL UNKNOWN", "#A855F7", "Which missing fact could change the decision?"],
+  ["contradiction", "CONTRADICTION", "#FF003C", "Is there an actual conflict between stated requirements?"],
+  ["opportunity", "HERO OPPORTUNITY", "#39FF14", "Which reversible action could test the options?"],
+];
+const REALITY_META = [
+  ["current", "CURRENT REALITY", "Baseline to verify", "#00F0FF", "Record the current situation and facts.", ["Stated goal", "Known constraints"]],
+  ["hidden", "HIDDEN REALITY", "Hypothesis to test", "#A855F7", "Look for an untested assumption, not a proven hidden truth.", ["Missing evidence", "Alternative explanations"]],
+  ["failure", "FAILURE REALITY", "Conditional risk", "#FF003C", "Consider what could go wrong if an assumption is false.", ["Failure conditions", "Downside"]],
+  ["optimal", "OPTIMAL REALITY", "Hypothetical option", "#39FF14", "Compare options against the stated goal before declaring a winner.", ["Success criteria", "Feasibility"]],
+  ["unknown", "UNKNOWN REALITY", "Information needed", "#F59E0B", "Identify information that would change the choice.", ["Open questions", "Evidence required"]],
+];
+const COLLISION_META = [
+  ["Causal Architect", "fa-diagram-project", "#00F0FF", "claim", "Identify a causal hypothesis; evidence has not been gathered."],
+  ["Adversarial Red Teamer", "fa-crosshairs", "#FF003C", "challenge", "Test a competing explanation; no live specialist result is available."],
+  ["Information Theorist", "fa-eye", "#A855F7", "evidence", "List evidence needed to distinguish the hypotheses."],
+  ["Systems Strategist", "fa-chess", "#39FF14", "resolution", "Withhold a verdict until the scenario is analysed."],
+];
+const FUTURE_META = [
+  ["statusQuo", "STATUS QUO", "Continue current course", "No new outcome is established without evidence.", "Current conditions remain broadly unchanged."],
+  ["optimalExec", "ALTERNATIVE ACTION", "Test a different option", "Compare results with the goal and known constraints.", "The alternative is feasible."],
+  ["hiddenFailure", "CONDITIONAL FAILURE", "Check the largest uncertainty", "If the assumption fails, downside needs mitigation.", "An important assumption could be wrong."],
+  ["unexpectedOpp", "NEW INFORMATION", "Gather missing evidence", "New evidence could change the decision.", "Useful facts can be gathered."],
+];
 
+export function getCoreProblemNodes(input = "", data = null) {
+  const live = validAnalysis(data);
+  return { coreTitle: clean(live?.coreTitle, 65) || excerpt(input, 45),
+    orbitingNodes: NODE_META.map(([id, label, color, question]) => ({
+      id, label, color,
+      desc: clean(findRow(live?.orbitingNodes, "id", id)?.desc) ||
+        (id === "goal" ? excerpt(input, 120) : question),
+    })) };
+}
+export function getOmniverseRealities(input = "", data = null) {
+  const live = validAnalysis(data);
+  return { realities: REALITY_META.map(([id, name, status, color, desc, variables]) => {
+    const row = findRow(live?.realities, "id", id);
+    const vars = Array.isArray(row?.variables) ? row.variables.map(x => clean(x, 80)).filter(Boolean).slice(0, 5) : [];
+    return { id, name, color, status: clean(row?.status, 45) || status,
+      desc: clean(row?.desc) || (id === "current" ? `Stated scenario: ${excerpt(input, 120)}` : desc),
+      variables: vars.length ? vars : variables };
+  }) };
+}
+export function getIntelligenceCollisions(input = "", data = null) {
+  const live = validAnalysis(data);
+  return { exchanges: COLLISION_META.map(([speaker, avatar, color, key, question]) => ({
+    speaker, avatar, color, [key]: clean(findRow(live?.collisions, "speaker", speaker)?.[key]) || question,
+  })) };
+}
+export function getHiddenCenterOfGravity(input = "", data = null) {
+  const hc = validAnalysis(data)?.hiddenCenterOfGravity;
   return {
-    coreTitle,
-    orbitingNodes: [
-      { id: "goal", label: "DECLARED GOAL", desc: "User seeks rapid execution & clear direction.", color: "#00F0FF" },
-      { id: "fear", label: "FEAR NODE", desc: "Risk of building a product that power users ignore.", color: "#FF003C" },
-      { id: "assumption", label: "UNTESTED ASSUMPTION", desc: "Assuming the solution requires new features rather than a hero landing.", color: "#F59E0B" },
-      { id: "constraint", label: "REAL CONSTRAINT", desc: "Time & onboarding drop-off within the first 10 seconds.", color: "#FB923C" },
-      { id: "unknown", label: "CRITICAL UNKNOWN", desc: "What decision forces a user to choose OmniverseOS over ChatGPT?", color: "#A855F7" },
-      { id: "contradiction", label: "CONTRADICTION", desc: "Desire for simplicity vs adding multi-tab dashboard options.", color: "#FF003C" },
-      { id: "opportunity", label: "HERO OPPORTUNITY", desc: "The Black Box: A single-input intelligence universe reconstructor.", color: "#39FF14" },
-    ],
+    statedQuestion: clean(hc?.statedQuestion, 240) || excerpt(input, 120),
+    hiddenInsight: clean(hc?.unspokenTruth) || clean(hc?.actualTension) || "No verified insight available. Treat the unstated tension as an open question.",
+    whyItMatters: clean(hc?.inflectionPoint) || clean(hc?.evidenceAnchor) || "A decision should depend on evidence about this specific dilemma, not a canned diagnosis.",
   };
 }
-
-/**
- * Phase 3: Spatial Omniverse Realities
- */
-export function getOmniverseRealities(input = "") {
-  return {
-    realities: [
-      { id: "current", name: "CURRENT REALITY", status: "Active Baseline", color: "#00F0FF", desc: "User is evaluating options through standard LLM chat interfaces.", variables: ["Chatbot fatigue", "Fragmented notes"] },
-      { id: "hidden", name: "HIDDEN REALITY", status: "Underlying Dynamic", color: "#A855F7", desc: "The core challenge is confidence & positioning, not feature quantity.", variables: ["Unspoken career goals", "Execution velocity"] },
-      { id: "failure", name: "FAILURE REALITY", status: "Warning Path", color: "#FF003C", desc: "Building another dashboard grid causes 80% user drop-off.", variables: ["Scope creep", "UI complexity"] },
-      { id: "optimal", name: "OPTIMAL REALITY", status: "High-Leverage", color: "#39FF14", desc: "1-click Black Box entrance creates viral, screenshot-worthy adoption.", variables: ["Instant wow factor", "Zero friction"] },
-      { id: "unknown", name: "UNKNOWN REALITY", status: "Emergent Horizon", color: "#F59E0B", desc: "The problem creates its own intelligence universe upon input.", variables: ["Autonomous agents", "Causal graph"] },
-    ],
-  };
-}
-
-/**
- * Phase 4: Live Intelligence Collision (Agent Conflict)
- */
-export function getIntelligenceCollisions(input = "") {
-  return {
-    exchanges: [
-      {
-        speaker: "Causal Architect",
-        avatar: "fa-diagram-project",
-        color: "#00F0FF",
-        claim: "The user's real bottleneck is scope expansion across secondary features.",
-      },
-      {
-        speaker: "Adversarial Red Teamer",
-        avatar: "fa-crosshairs",
-        color: "#FF003C",
-        challenge: "REJECTED. Scope expansion is a symptom. The real bottleneck is lack of a single signature moat feature.",
-      },
-      {
-        speaker: "Information Theorist",
-        avatar: "fa-eye",
-        color: "#A855F7",
-        evidence: "Both models agree on friction. But information gain is maximized by making the Black Box an unfolding spatial event.",
-      },
-      {
-        speaker: "Systems Strategist",
-        avatar: "fa-chess",
-        color: "#39FF14",
-        resolution: "AGREED. Transform The Black Box into a 7-phase interactive intelligence journey.",
-      },
-    ],
-  };
-}
-
-/**
- * Phase 5: Hidden Center of Gravity (The "Wait, What?" Moment)
- */
-export function getHiddenCenterOfGravity(input = "") {
-  const text = input.trim();
-  const statedQuestion = text
-    ? `"${text.slice(0, 60)}${text.length > 60 ? "..." : ""}"`
-    : '"How do I build a successful AI application?"';
-
-  return {
-    statedQuestion,
-    hiddenInsight: "You came here asking a feature question. The system discovered you are solving a confidence problem.",
-    whyItMatters: "Users don't switch products for incremental features. They switch when a product thinks about their problem in a fundamentally different way.",
-  };
-}
-
-/**
- * Phase 6: Diverging Future Timelines & Timeline Collision Engine
- */
-export function getFutureCollisionModel(input = "") {
-  const futures = [
-    { id: "statusQuo", name: "STATUS QUO", probability: "45%", trigger: "Maintain conventional dashboard tabs", consequence: "Steady adoption, but high churn to default tools", requiredBelief: "Users want standard dashboard cards" },
-    { id: "optimalExec", name: "OPTIMAL EXECUTION", probability: "88%", trigger: "Deploy 7-Phase Cinematic Black Box", consequence: "Instant viral word-of-mouth & high retention", requiredBelief: "The problem creates its own intelligence universe" },
-    { id: "hiddenFailure", name: "HIDDEN FAILURE", probability: "15%", trigger: "Overcomplicate onboarding with 10 parallel steps", consequence: "Users drop off before seeing core value", requiredBelief: "Users will sit through long tutorials" },
-    { id: "unexpectedOpp", name: "UNEXPECTED OPPORTUNITY", probability: "72%", trigger: "Position Black Box as primary hero landing", consequence: "OmniverseOS becomes the premier intelligence workspace", requiredBelief: "First 3 seconds dictate product perception" },
-  ];
-
-  const synthesizeCollision = (futureA, futureB) => {
-    return `Collision between ${futureA.name} and ${futureB.name}: Divergence occurs at the first 3 seconds of onboarding. ${futureA.name} relies on "${futureA.requiredBelief}", whereas ${futureB.name} succeeds because "${futureB.requiredBelief}".`;
-  };
-
+export function getFutureCollisionModel(input = "", data = null) {
+  const live = validAnalysis(data);
+  const realities = {statusQuo:"current",optimalExec:"optimal",hiddenFailure:"failure",unexpectedOpp:"unknown"};
+  const futures = FUTURE_META.map(([id, name, trigger, consequence, belief]) => {
+    const row = findRow(live?.futureTimelines, "id", id);
+    const legacy = findRow(live?.realities, "id", realities[id]);
+    const condition = Array.isArray(legacy?.variables) ? legacy.variables.map(x => clean(x, 80)).filter(Boolean).join("; ") : "";
+    return { id, name, probability: "Not quantified",
+      trigger: clean(row?.trigger) || clean(legacy?.status) || trigger,
+      consequence: clean(row?.consequence) || clean(legacy?.desc) || consequence,
+      requiredBelief: clean(row?.requiredBelief) || condition || belief };
+  });
+  const synthesizeCollision = (a, b) => a.id === b.id
+    ? "Select two different timelines to compare their assumptions."
+    : `Collision between ${a.name} and ${b.name} for “${excerpt(input, 120)}”: ${a.name} depends on ${a.requiredBelief}; ${b.name} depends on ${b.requiredBelief}. Compare the conditional outcomes: ${a.consequence} / ${b.consequence}. Probabilities are not quantified.`;
   return { futures, synthesizeCollision };
 }
-
-/**
- * Phase 7: The Omniverse Verdict (Earned Synthesis)
- */
-export function getOmniverseVerdictPhased(input = "") {
+export function getOmniverseVerdictPhased(input = "", data = null) {
+  const live = validAnalysis(data), verdict = live?.verdict, synthesis = live?.synthesis, hc = live?.hiddenCenterOfGravity;
+  const action = clean(verdict?.highestLeverageDecision) || clean(synthesis?.recommendedAction);
+  const experiment = Array.isArray(synthesis?.nextExperiments) ? clean(synthesis.nextExperiments[0]) : "";
   return {
-    whatYouThink: "You came here assuming you needed more dashboard cards and complex agent tabs.",
-    whatSystemFound: "The system found that user engagement peaks when intelligence unfolds step-by-step as a spatial experience.",
-    highestLeverageDecision: "Bet 100% on The Black Box as a 7-phase cinematic intelligence event.",
-    whatYouAreMissing: "The first 3 seconds of user experience dictate whether a product is perceived as prototype or launch-ready.",
-    costOfDoingNothing: "Remaining trapped in conventional SaaS card grid design patterns.",
-    firstAction: "Execute Phase 1 through Phase 7 interactive spatial navigation in OmniverseOS.",
+    whatYouThink: clean(verdict?.whatYouThink) || excerpt(input, 200),
+    whatSystemFound: clean(verdict?.whatSystemFound) || clean(hc?.actualTension) || "Analysis unavailable. No scenario-specific finding has been established.",
+    highestLeverageDecision: action || "No recommendation confirmed. Retry analysis or supply evidence before choosing.",
+    whatYouAreMissing: clean(verdict?.whatYouAreMissing) || clean(hc?.evidenceAnchor) || "Missing facts and measurable criteria must be established.",
+    costOfDoingNothing: clean(verdict?.costOfDoingNothing) || "Not assessed for this scenario; do not assume a specific loss.",
+    firstAction: clean(verdict?.firstAction) || experiment || "State the intended outcome, available options and constraints, then retry analysis.",
   };
+}
+export function blackBoxAnalysisLabel(data) {
+  const live = validAnalysis(data);
+  if (!live) return "ANALYSIS UNAVAILABLE · GUIDED QUESTIONS ONLY";
+  if (live.analysisStatus === "provider") return "AI ANALYSIS · HYPOTHESES, NOT VERIFIED FACTS";
+  return "PARTIAL ANALYSIS · UNVERIFIED RESPONSE";
 }
 
 // Backwards compatibility exports
@@ -143,14 +133,14 @@ export function openBlackBox(input = "") {
     input,
     wordCount: input.trim() ? input.trim().split(/\s+/).length : 0,
     architecture: {
-      specialistCount: 5,
-      simulationCount: 3,
-      assumptionsCount: 47,
-      contradictionCount: 2,
-      unknownsCount: 2,
+      specialistCount: 0,
+      simulationCount: 0,
+      assumptionsCount: 0,
+      contradictionCount: 0,
+      unknownsCount: 0,
       specialistPerspectives: [
-        { role: "Causal Architect", insight: "Traced primary root cause to unverified assumption." },
-        { role: "Adversarial Red Teamer", insight: "Identified failure mode under high load." },
+        { role: "Causal Architect", insight: "Analysis not run." },
+        { role: "Adversarial Red Teamer", insight: "Analysis not run." },
       ],
       unexpectedConclusion: "Your problem is not sent to AI. Your problem creates its own universe.",
     },

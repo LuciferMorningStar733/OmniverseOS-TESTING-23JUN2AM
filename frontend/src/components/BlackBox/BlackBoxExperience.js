@@ -33,6 +33,7 @@ export default function BlackBoxExperience() {
     hiddenGravity,
     futureModel,
     verdictData,
+    analysisLabel,
   } = useBlackBoxExperience();
 
   const phasesList = [
@@ -95,6 +96,12 @@ export default function BlackBoxExperience() {
             <div style={{ fontSize: 10, color: "rgba(255,255,255,0.45)", fontFamily: "'JetBrains Mono', monospace" }}>
               "Your problem creates its own universe."
             </div>
+            {phase > 0 && (
+              <div data-testid="black-box-analysis-status" role="status"
+                style={{ fontSize: 9, maxWidth: 200, overflowWrap: "anywhere", fontFamily: "'JetBrains Mono', monospace", color: "#F59E0B" }}>
+                {analysisLabel}
+              </div>
+            )}
           </div>
         </div>
 
