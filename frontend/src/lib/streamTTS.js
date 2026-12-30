@@ -1,5 +1,3 @@
-import { browserSpeak } from "./browserTTS";
-
 const SE_URL  = "https://api.streamelements.com/kappa/v2/speech";
 const MAX_CHUNK = 200; // chars per API call (conservative for reliability)
 const PREF_KEY  = "cortex_stream_voice_id";
@@ -75,14 +73,6 @@ export function isStreamTTSAvailable() {
   return !!(window.AudioContext || window.webkitAudioContext);
 }
 
-function getVoicePitch(voiceId) {
-  const id = (voiceId || "").toLowerCase();
-  if (id.includes("brian") || id.includes("matthew") || id.includes("joey") || id.includes("russell")) return 0.88;
-  if (id.includes("amy") || id.includes("emma") || id.includes("joanna") || id.includes("kendra") || id.includes("kimberly") || id.includes("salli") || id.includes("nicole")) return 1.18;
-  if (id.includes("justin")) return 1.35;
-  return 1.0;
-}
-
 // ── Core speak function ────────────────────────────────────────────────────
 export function streamSpeak(rawText, {
   voiceId  = null,
@@ -91,6 +81,7 @@ export function streamSpeak(rawText, {
   onStart  = null,
   onEnd    = null,
   onError  = null,
+  signal   = null,
 } = {}) {
   const selectedVoice = voiceId || getStreamVoiceId();
   const chunks = splitIntoChunks(rawText);
@@ -98,7 +89,8 @@ export function streamSpeak(rawText, {
   let cancelled   = false;
   let audioCtx    = null;
   let currentSrc  = null;
-  let activeCancel = null;
+  let resolvePlayback = null;
+  const controller=new AbortController();
 
   const safeCloseCtx = () => {
     if (audioCtx && audioCtx.state !== "closed") {
@@ -107,12 +99,16 @@ export function streamSpeak(rawText, {
   };
 
   const cancel = () => {
-    cancelled = true;
+    if(cancelled)return;
+    cancelled = true;controller.abort();
+    resolvePlayback?.();resolvePlayback=null;
+    signal?.removeEventListener("abort",cancel);
     try { currentSrc?.stop(); }  catch {}
     safeCloseCtx();
-    try { activeCancel?.(); } catch {}
   };
 
+  if(signal?.aborted){cancel();return cancel;}
+  signal?.addEventListener("abort",cancel,{once:true});
   (async () => {
     try {
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -125,7 +121,7 @@ export function streamSpeak(rawText, {
 
         // ── Fetch MP3 from StreamElements ───────────────────────────────
         const url = `${SE_URL}?voice=${encodeURIComponent(selectedVoice)}&text=${encodeURIComponent(chunk)}`;
-        const res = await fetch(url, { mode: "cors" });
+        const res = await fetch(url, { mode: "cors", signal:controller.signal });
         if (!res.ok) throw new Error(`StreamTTS HTTP ${res.status}`);
 
         const arrayBuf = await res.arrayBuffer();
@@ -148,8 +144,9 @@ export function streamSpeak(rawText, {
           src.connect(gain);
           currentSrc = src;
 
-          src.onended = resolve;
-          src.onerror = reject;
+          resolvePlayback=resolve;
+          src.onended = ()=>{resolvePlayback=null;resolve();};
+          src.onerror = e=>{resolvePlayback=null;reject(e);};
           src.start(0);
 
           if (!started) {
@@ -164,18 +161,9 @@ export function streamSpeak(rawText, {
 
     } catch (err) {
       safeCloseCtx();
-      if (!cancelled) {
-        // Failover to browser Web Speech API with distinct voice pitch & matching
-        activeCancel = browserSpeak(rawText, {
-          voice: selectedVoice,
-          pitch: getVoicePitch(selectedVoice),
-          rate,
-          volume,
-          onStart,
-          onEnd,
-          onError: () => onError?.(err),
-        });
-      }
+      if (!cancelled) onError?.(err);
+    } finally {
+      signal?.removeEventListener("abort",cancel);
     }
   })();
 

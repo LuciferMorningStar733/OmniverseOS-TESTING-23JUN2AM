@@ -1,0 +1,62 @@
+import {speakCortex} from "../lib/cortexTTSManager";
+import {kokoroSpeak} from "../lib/kokoroTTS";
+import {edgeSpeak} from "../lib/edgeTTS";
+import {fishSpeak} from "../lib/fishTTS";
+import {puterSpeak} from "../lib/puterTTS";
+import {streamSpeak,isStreamTTSAvailable} from "../lib/streamTTS";
+import {browserSpeak,isBrowserTTSSupported} from "../lib/browserTTS";
+jest.mock("../lib/kokoroTTS",()=>({kokoroSpeak:jest.fn()}));
+jest.mock("../lib/edgeTTS",()=>({edgeSpeak:jest.fn()}));
+jest.mock("../lib/fishTTS",()=>({fishSpeak:jest.fn()}));
+jest.mock("../lib/puterTTS",()=>({puterSpeak:jest.fn()}));
+jest.mock("../lib/streamTTS",()=>({streamSpeak:jest.fn(),isStreamTTSAvailable:jest.fn(),getStreamVoiceId:()=>"Brian"}));
+jest.mock("../lib/browserTTS",()=>({browserSpeak:jest.fn(),isBrowserTTSSupported:jest.fn(),getPreferredVoiceObject:()=>null}));
+const adapters={kokoro:kokoroSpeak,edge:edgeSpeak,fish:fishSpeak,stream:streamSpeak,browser:browserSpeak};
+beforeEach(()=>{
+ for(const f of Object.values(adapters))f.mockImplementation(()=>jest.fn());
+ isStreamTTSAvailable.mockReturnValue(true);isBrowserTTSSupported.mockReturnValue(true);
+});
+test.each(["kokoro","edge","fish","stream","browser"])("%s only dispatches selected adapter; failure never cascades",engine=>{
+ const onError=jest.fn(),onStart=jest.fn(),onEnd=jest.fn(),onProviderUsed=jest.fn();
+ speakCortex("Fixture speech",{voiceEngine:engine,allowFish:engine==="fish",rate:1.15,volume:.7,pitch:1.2,streamVoiceId:"Amy",preferredVoiceName:"Fixture voice",onError,onStart,onEnd,onProviderUsed});
+ const selected=adapters[engine];
+ expect(selected).toHaveBeenCalledTimes(1);
+ for(const [name,fn] of Object.entries(adapters))if(name!==engine)expect(fn).not.toHaveBeenCalled();
+ const opts=selected.mock.calls[0][1];
+ expect(opts.volume).toBe(.7);
+ if(engine==="kokoro")expect(opts.speed).toBe(1.15);
+ if(engine==="stream")expect(opts).toMatchObject({voiceId:"Amy",rate:1.15});
+ if(engine==="browser")expect(opts).toMatchObject({voice:"Fixture voice",rate:1.15,pitch:1.2});
+ expect(onProviderUsed).not.toHaveBeenCalled();
+ opts.onError(new Error("fixture"));opts.onError(new Error("late"));opts.onStart();opts.onEnd();
+ expect(onError).toHaveBeenCalledTimes(1);expect(onStart).not.toHaveBeenCalled();expect(onEnd).not.toHaveBeenCalled();
+ for(const [name,fn] of Object.entries(adapters))if(name!==engine)expect(fn).not.toHaveBeenCalled();
+ expect(puterSpeak).not.toHaveBeenCalled();
+});
+test("unknown engine, disabled paid route and missing support stop before contacting any service",()=>{
+ const onError=jest.fn();
+ speakCortex("Fixture",{voiceEngine:"bogus",onError});
+ speakCortex("Fixture",{voiceEngine:"fish",onError});
+ isBrowserTTSSupported.mockReturnValue(false);speakCortex("Fixture",{voiceEngine:"browser",onError});
+ isStreamTTSAvailable.mockReturnValue(false);speakCortex("Fixture",{voiceEngine:"stream",onError});
+ expect(onError).toHaveBeenCalledTimes(4);
+ for(const fn of Object.values(adapters))expect(fn).not.toHaveBeenCalled();
+ expect(puterSpeak).not.toHaveBeenCalled();
+});
+test("actual start and natural end report once; cancellation and stale generation suppress late events",()=>{
+ const onProviderUsed=jest.fn(),onStart=jest.fn(),onEnd=jest.fn(),onError=jest.fn(),generationRef={current:1};
+ const r=speakCortex("fixture",{voiceEngine:"edge",generationRef,speechGeneration:1,onProviderUsed,onStart,onEnd,onError});
+ const opts=edgeSpeak.mock.calls[0][1],handle=edgeSpeak.mock.results[0].value;
+ opts.onStart();opts.onStart();expect(onProviderUsed).toHaveBeenCalledTimes(1);expect(onProviderUsed).toHaveBeenCalledWith("edge");expect(onStart).toHaveBeenCalledTimes(1);
+ generationRef.current=2;r.cancel();r.cancel();
+ expect(opts.signal.aborted).toBe(true);expect(handle).toHaveBeenCalledTimes(1);
+ opts.onEnd();opts.onError();expect(onEnd).not.toHaveBeenCalled();expect(onError).not.toHaveBeenCalled();
+ speakCortex("fixture",{voiceEngine:"kokoro",onEnd,onStart});
+ const k=kokoroSpeak.mock.calls[0][1];k.onStart();k.onEnd();k.onEnd();expect(onEnd).toHaveBeenCalledTimes(1);
+});
+test("synchronous adapter failure and throw do not dispatch other routes",()=>{
+ const onError=jest.fn();edgeSpeak.mockImplementation((text,opts)=>{opts.onError(Error("failure"));return jest.fn();});
+ speakCortex("fixture",{voiceEngine:"edge",onError});kokoroSpeak.mockImplementation(()=>{throw Error("fixture");});
+ speakCortex("fixture",{voiceEngine:"kokoro",onError});
+ expect(onError).toHaveBeenCalledTimes(2);expect(browserSpeak).not.toHaveBeenCalled();expect(puterSpeak).not.toHaveBeenCalled();expect(fishSpeak).not.toHaveBeenCalled();
+});

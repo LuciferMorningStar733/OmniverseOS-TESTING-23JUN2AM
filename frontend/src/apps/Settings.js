@@ -427,7 +427,7 @@ export default function Settings() {
           </div>
         </div>
 
-        <p className="text-xs text-slate-400 mb-3" role="status">{voiceRouteDescription(voicePrefs.voiceEngine)} Current fallbacks may transmit spoken text to other services; verify usage terms before speaking.</p>
+        <p className="text-xs text-slate-400 mb-3" role="status">{voiceRouteDescription(voicePrefs.voiceEngine)} No automatic speech-provider fallback. Verify service terms before speaking.</p>
         <button className="neon-btn w-full justify-center mb-4" onClick={()=>openApp?.("voice")}>Open Voice for speech playback and advanced controls</button>
         {/* Speech rate */}
         <div className="mb-4">

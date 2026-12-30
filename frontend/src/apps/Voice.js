@@ -8,14 +8,12 @@ import {
   getPreferredVoiceName,
   savePreferredVoiceName,
   getBestVoice,
-  isBrowserTTSSupported,
 } from "../lib/browserTTS";
 import {
   streamSpeak,
   isStreamTTSAvailable,
   STREAM_VOICES,
   DEFAULT_STREAM_VOICE,
-  getStreamVoiceId,
   saveStreamVoiceId,
 } from "../lib/streamTTS";
 import {loadVoiceSettings,commitVoiceSettings,subscribeVoiceSettings,sharedSpeechPreferences,voiceRouteDescription} from "../lib/voiceSettings";
@@ -660,6 +658,8 @@ function newVoiceSessionId(){
   return "voice-"+Array.from(window.crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
 }
 function VoiceSession({scope}) {
+  const [fishEnabled,setFishEnabled]=useState(false);
+  const fishEnabledRef=useRef(false);
   const [phase, setPhase]                       = useState("idle");
   const [transcript, setTranscript]             = useState("");
   const [interimText, setInterimText]           = useState("");
@@ -777,6 +777,7 @@ function VoiceSession({scope}) {
   const retire = useCallback(()=>{
     mountedRef.current=false;
     startedRef.current=false;
+    fishEnabledRef.current=false;
     speechGenerationRef.current++;
     abortRef.current?.abort();
     for(const timer of [autoListenTimerRef,timeoutTimerRef,silenceTimerRef,previewTimerRef])clearTimeout(timer.current);
@@ -891,6 +892,7 @@ function VoiceSession({scope}) {
 
   // Live preview
   const triggerLivePreview = useCallback((patch) => {
+    const chosen={...settingsRef.current,...patch};
     clearTimeout(previewTimerRef.current);
     previewTimerRef.current = setTimeout(() => {
       if(!active()||phaseRef.current!=="idle")return;
@@ -898,38 +900,26 @@ function VoiceSession({scope}) {
       cancelSpeechRef.current = null;
       window.speechSynthesis?.cancel();
 
-      const merged = { ...settingsRef.current, ...patch };
+      if(chosen.voiceEngine!==settingsRef.current.voiceEngine)return;
+      const merged=chosen;
       const phrase = "Testing — this is Cortex speaking.";
       const done = () => { if (mountedRef.current) setIsLivePreviewing(false); };
       setIsLivePreviewing(true);
 
-      if (merged.voiceEngine !== "browser") {
-        const { cancel } = speakCortex(phrase, {
-          voiceEngine:   merged.voiceEngine || "kokoro",
-          streamVoiceId: merged.streamVoiceId || getStreamVoiceId(),
-          rate:          merged.rate || 1.0,
-          pitch:         merged.pitch || 1.0,
-          volume:        merged.volume ?? 1.0,
-          onStart: () => {},
-          onEnd: done,
-          onError: () => {
-            if (!active() || !isBrowserTTSSupported()) { done(); return; }
-            cancelSpeechRef.current = browserSpeak(phrase, {
-              rate: merged.rate || 1.0, pitch: merged.pitch || 1.0, volume: merged.volume ?? 1.0,
-              onEnd: done, onError: done,
-            });
-          },
-        });
-        cancelSpeechRef.current = cancel;
-      } else if (isBrowserTTSSupported()) {
-        const cancel = browserSpeak(phrase, {
-          rate: merged.rate || 1.0, pitch: merged.pitch || 1.0, volume: merged.volume ?? 1.0,
-          onEnd: done, onError: done,
-        });
-        cancelSpeechRef.current = cancel;
-      } else {
-        done();
-      }
+      const gen=++speechGenerationRef.current;
+      setVoiceError(null);
+      const {cancel}=speakCortex(phrase,{
+        generationRef:speechGenerationRef,speechGeneration:gen,
+        voiceEngine:merged.voiceEngine,streamVoiceId:merged.streamVoiceId,
+        preferredVoiceName:merged.preferredVoiceName,allowFish:fishEnabledRef.current,
+        rate:merged.rate,pitch:merged.pitch,volume:merged.volume,
+        onEnd:()=>{if(gen===speechGenerationRef.current)done();},
+        onError:err=>{
+          if(active()&&gen===speechGenerationRef.current){done();setVoiceError(err.message);toast.error(err.message);}
+        },
+      });
+      cancelSpeechRef.current=cancel;
+
     }, 250);
 
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -955,6 +945,7 @@ function VoiceSession({scope}) {
     cancelSpeech();
     if (mountedRef.current) {
       setPhase("idle");
+      setIsLivePreviewing(false);
       setDetectedEmotion("neutral");
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -968,11 +959,7 @@ function VoiceSession({scope}) {
     const speechGeneration = ++speechGenerationRef.current;
     const s = settingsRef.current;
     setDetectedEmotion(detectEmotion(rawText));
-    if (mountedRef.current) {
-      setPhase("speaking");
-      // Arm barge-in detector so user can naturally interrupt Cortex's speech
-      startBargeInDetector();
-    }
+    if (mountedRef.current) setPhase("thinking");
 
     cancelSpeechRef.current?.();
     cancelSpeechRef.current = null;
@@ -994,83 +981,24 @@ function VoiceSession({scope}) {
       }
     };
 
-    const browserFallback = () => {
-      if(!active())return;
-      if (!isBrowserTTSSupported()) {
-        setVoiceError("Voice synthesis not supported in this browser.");
-        if (mountedRef.current) setPhase("idle");
-        return;
-      }
-      const preferredName = s.preferredVoiceName || getPreferredVoiceName();
-      const allRaw = window.speechSynthesis?.getVoices() || [];
-      const preferredVoice = preferredName ? allRaw.find((v) => v.name === preferredName) || null : null;
-      let retryCount = 0;
-      const attemptBrowser = (voiceObj) => {
-        const cancel = browserSpeak(cleanText, {
-          voice: voiceObj, rate: s.rate || 1.0, pitch: s.pitch || 1.0, volume: s.volume ?? 1.0,
-          onStart: () => {
-            if (speechGeneration === speechGenerationRef.current && mountedRef.current) {
-              setPhase("speaking");
-            }
-          },
-          onEnd: handleEnd,
-          onError: (err) => {
-            if (speechGeneration !== speechGenerationRef.current) return;
-            cancelSpeechRef.current = null;
-            if (!mountedRef.current) return;
-            if (retryCount < 2) {
-              retryCount++;
-              const voices = getAvailableVoices();
-              attemptBrowser(voices[retryCount]?.voice || null);
-            } else {
-              // All TTS paths failed — go to idle and auto-listen if enabled.
-              // Don't show a blocking error; just silently recover.
-              if (mountedRef.current) {
-                setPhase("idle");
-                clearTimeout(autoListenTimerRef.current);
-                autoListenTimerRef.current = setTimeout(() => {
-                  if (mountedRef.current && !startedRef.current && phaseRef.current === "idle") {
-                    startListeningRef.current?.();
-                  }
-                }, 800);
-              }
-            }
-          },
-        });
-        cancelSpeechRef.current = cancel;
-      };
-      attemptBrowser(preferredVoice);
-    };
-
-    // Provider chain (Kokoro → Edge → Fish → Puter → Stream → Browser)
-    if (s.voiceEngine !== "browser") {
-      const { cancel } = speakCortex(cleanText, {
-        generationRef:    speechGenerationRef,
-        speechGeneration,
-        voiceEngine:      s.voiceEngine || "kokoro",
-        streamVoiceId:    s.streamVoiceId || getStreamVoiceId(),
-        rate:             s.rate  || 1.0,
-        pitch:            s.pitch || 1.0,
-        volume:           s.volume ?? 1.0,
-        onStart: () => {
-          if (speechGeneration === speechGenerationRef.current && mountedRef.current) {
-            setPhase("speaking");
-            startBargeInDetector();
-          }
-        },
-        onEnd:  handleEnd,
-        onError: (err) => {
-          if (speechGeneration !== speechGenerationRef.current) return;
-          console.warn("[CortexTTS] all providers failed, falling back to browser:", err?.message);
-          browserFallback();
-        },
-      });
-      cancelSpeechRef.current = cancel;
-      return;
-    }
-
-    // Fallback: Browser TTS (also arm barge-in after phase transitions to speaking)
-    browserFallback();
+    setIsLivePreviewing(false);
+    setVoiceError(null);
+    const {cancel}=speakCortex(cleanText,{
+      generationRef:speechGenerationRef,speechGeneration,
+      voiceEngine:s.voiceEngine,streamVoiceId:s.streamVoiceId,preferredVoiceName:s.preferredVoiceName,
+      allowFish:fishEnabledRef.current,rate:s.rate,pitch:s.pitch,volume:s.volume,
+      onStart:()=>{
+        if(active()&&speechGeneration===speechGenerationRef.current){setPhase("speaking");startBargeInDetector();}
+      },
+      onEnd:handleEnd,
+      onError:err=>{
+        if(!active()||speechGeneration!==speechGenerationRef.current)return;
+        stopBargeInDetector();cancelSpeechRef.current=null;
+        setPhase("idle");setDetectedEmotion("neutral");
+        setVoiceError(err.message);
+      },
+    });
+    cancelSpeechRef.current=cancel;
 
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1636,6 +1564,7 @@ function VoiceSession({scope}) {
       stopSpeaking();
       setTimeout(() => { if (mountedRef.current) startListening(); }, 150);
     } else if (phase === "thinking") {
+      stopSpeaking();
       abortRef.current?.abort();
       if (mountedRef.current) setPhase("idle");
     } else {
@@ -1882,6 +1811,7 @@ function VoiceSession({scope}) {
                     setTimeout(() => { if (mountedRef.current) startListening(); }, 150);
                   }
                 } else if (isThinking) {
+                  stopSpeaking();
                   abortRef.current?.abort();
                   if (mountedRef.current) setPhase("idle");
                 }
@@ -2347,7 +2277,7 @@ function VoiceSession({scope}) {
           <Card>
             <SectionHeader label="Voice Matrix" />
             <p style={{ fontSize: 11, color: "rgba(255,255,255,0.3)", marginBottom: 14, marginTop: -4, lineHeight: 1.6 }}>
-              Microphone wake and interruption must be enabled again for each voice session. Browser-local speech settings shared with Settings. Engine choice is a preference, not proof of service availability or quality. {voiceRouteDescription(settings.voiceEngine)} Some fallback services may have usage costs.
+              Microphone wake and interruption must be enabled again for each voice session. Browser-local speech settings shared with Settings. Engine choice is a preference, not proof of service availability or quality. {voiceRouteDescription(settings.voiceEngine)} No automatic speech-provider fallback.
             </p>
 
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 16 }}>
@@ -2440,8 +2370,16 @@ function VoiceSession({scope}) {
                 onChange={(v) => updateSettings({ volume: v })}
               />
             </div>
+            {settings.voiceEngine==="fish"&&<div className="mt-3 text-xs text-slate-300">
+              <p>Fish Audio may use billable credits. It is disabled until you explicitly enable it for this voice window.</p>
+              <button className="neon-btn mt-2" aria-pressed={fishEnabled} onClick={()=>{
+                if(!active())return;
+                fishEnabledRef.current=!fishEnabledRef.current;setFishEnabled(fishEnabledRef.current);
+                if(!fishEnabledRef.current){stopSpeaking();setIsLivePreviewing(false);}
+              }}>{fishEnabled?"Disable Fish Audio for this session":"Enable Fish Audio for this session (may use credits)"}</button>
+            </div>}
             <button className="neon-btn w-full justify-center mt-4" disabled={phase!=="idle"||isLivePreviewing} onClick={()=>triggerLivePreview({})}>Preview selected speech preference</button>
-            <p className="text-xs text-slate-400 mt-2">Preview uses a fixed test phrase and may contact the selected service or its existing fallbacks. Rate changes apply where supported.</p>
+            <p className="text-xs text-slate-400 mt-2">Preview uses a fixed test phrase and contacts only the selected service. Rate changes apply where supported.</p>
           </Card>
 
           {/* StreamElements Voice Selection */}
@@ -2507,7 +2445,7 @@ function VoiceSession({scope}) {
                               volume: settings.volume ?? 1.0,
                               onStart: () => {},
                               onEnd:   () => { if (mountedRef.current) setPreviewingVoice(null); },
-                              onError: () => { if (mountedRef.current) setPreviewingVoice(null); },
+                              onError: () => { if (mountedRef.current) {setPreviewingVoice(null);toast.error("StreamElements preview unavailable. No fallback attempted.");} },
                             });
                             cancelSpeechRef.current = cancel;
                           }

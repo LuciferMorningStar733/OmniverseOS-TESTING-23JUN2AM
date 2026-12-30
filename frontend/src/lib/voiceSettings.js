@@ -57,9 +57,9 @@ export function sharedSpeechPreferences(settings){
  return Object.fromEntries(["voiceEngine","preferredVoiceName","streamVoiceId","rate","pitch","volume","autoSelectBestVoice"].map(key=>[key,settings[key]]));
 }
 export function voiceRouteDescription(engine){
- if(engine==="browser")return "Browser speech synthesis; your browser controls voice availability and whether voices use network services.";
- if(engine==="stream")return "StreamElements receives spoken text; it may fall back to browser synthesis.";
- if(engine==="fish")return "Fish Audio is a server-routed preference; existing fallbacks may use Puter, StreamElements or browser synthesis.";
- if(engine==="edge")return "Edge is a server-routed preference; existing fallbacks may use Fish Audio, Puter, StreamElements or browser synthesis.";
- return "Kokoro is a server-local model preference. Existing fallbacks may use Edge, Fish Audio, Puter, StreamElements or browser synthesis.";
+ if(engine==="browser")return "Only browser speech synthesis; your browser controls voice availability and whether voices use network services.";
+ if(engine==="stream")return "Only StreamElements receives spoken text in its speech request; service availability and terms are unverified.";
+ if(engine==="fish")return "Only Fish Audio via the backend. This may consume provider credits and requires explicit enablement in this voice session.";
+ if(engine==="edge")return "Only Microsoft Edge Neural via the backend; this uses an online speech service. Availability and terms are unverified.";
+ return "Only the server-routed Kokoro model. Model installation and server availability are not verified.";
 }

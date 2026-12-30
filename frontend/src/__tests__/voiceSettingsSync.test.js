@@ -58,7 +58,7 @@ test("failed write does not claim success or emit a settings update",()=>{
 test("voice preference synchronization exposes only speech parameters, no remote microphone activation",()=>{
  const full={...DEFAULT_VOICE_SETTINGS,wakeWordEnabled:true,bargeIn:true,voiceEngine:"stream"};
  expect(sharedSpeechPreferences(full)).toMatchObject({voiceEngine:"stream"});expect(sharedSpeechPreferences(full)).not.toHaveProperty("wakeWordEnabled");expect(sharedSpeechPreferences(full)).not.toHaveProperty("bargeIn");
- expect(voiceRouteDescription("kokoro")).toMatch(/fallbacks may use Edge, Fish Audio, Puter/);
+ expect(voiceRouteDescription("kokoro")).toMatch(/Only the server-routed Kokoro/);
  expect(voiceRouteDescription("browser")).toMatch(/network services/);
 });
 test("Kokoro voice choice is bounded, exact local readback and invalid legacy choice defaults without modifying",()=>{
@@ -167,7 +167,7 @@ test("pending recognition and stream are retired, late callbacks do not revive t
   act(()=>utter(r,"tell me a story"));
   let pending;await act(async()=>{pending=oldEnd();await Promise.resolve();});
   expect(stream).toHaveBeenCalledTimes(1);const signal=stream.mock.calls[0][3];
-  act(()=>{setAuthToken("fixture-B");setAuthToken("voice-fixture");});expect(signal.aborted).toBe(true);
+  await act(async()=>{setAuthToken("fixture-B");setAuthToken("voice-fixture");});expect(signal.aborted).toBe(true);
   await act(async()=>{finish();await pending;await oldEnd();oldResult({resultIndex:0,results:[]});});
   fireEvent.click(screen.getByRole("button",{name:"MISSION LOG"}));
   expect(screen.queryByText("Fixture delayed response")).not.toBeInTheDocument();expect(stream).toHaveBeenCalledTimes(1);
@@ -198,4 +198,33 @@ test("scoped streaming uses the original session and aborts before fallback afte
   await expect(aiApi.chatStreamResilient({message:"fixture",model:"gemini-2.5-flash"},jest.fn(),null,ctrl.signal,undefined,undefined,undefined,"voice-fixture")).rejects.toMatchObject({name:"AbortError"});
   expect(global.fetch).toHaveBeenCalledTimes(1);expect(global.fetch.mock.calls[0][1].headers.Authorization).toBe("Bearer voice-fixture");
  }finally{global.fetch=old;}
+});
+
+test("Fish Audio credit permission is session-only, never inferred from a saved provider",async()=>{
+ jest.useFakeTimers();
+ commitVoiceSettings({voiceEngine:"fish"});
+ await act(async()=>render(<Voice/>));
+ fireEvent.click(screen.getByRole("button",{name:"NEURAL ENGINE"}));
+ const preview=()=>screen.getByRole("button",{name:"Preview selected speech preference"});
+ // The manager blocks actual dispatch even if a Fish preference is saved.
+ speakCortex.mockImplementation((text,opts)=>{opts.onError(new Error("Fixture unavailable"));return {cancel:jest.fn()};});
+ fireEvent.click(preview());act(()=>jest.advanceTimersByTime(250));
+ expect(speakCortex.mock.calls[0][1]).toMatchObject({voiceEngine:"fish",allowFish:false});
+ expect(browserSpeak).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole("button",{name:/Enable Fish Audio for this session/}));
+ fireEvent.click(preview());act(()=>jest.advanceTimersByTime(250));
+ expect(speakCortex.mock.calls[1][1]).toMatchObject({voiceEngine:"fish",allowFish:true});
+ await act(async()=>{setAuthToken("fixture-B");setAuthToken("voice-fixture");});
+ fireEvent.click(screen.getByRole("button",{name:"NEURAL ENGINE"}));
+ expect(screen.getByRole("button",{name:/Enable Fish Audio for this session/})).toHaveAttribute("aria-pressed","false");
+ fireEvent.click(preview());act(()=>jest.advanceTimersByTime(250));
+ expect(speakCortex.mock.calls[2][1]).toMatchObject({voiceEngine:"fish",allowFish:false});
+});
+test("failed selected engine preview does not invoke browser fallback",async()=>{
+ jest.useFakeTimers();commitVoiceSettings({voiceEngine:"edge"});
+ isBrowserTTSSupported.mockReturnValue(true);
+ speakCortex.mockImplementation((text,opts)=>{opts.onError(new Error("Fixture unavailable"));return {cancel:jest.fn()};});
+ await act(async()=>render(<Voice/>));
+ fireEvent.click(screen.getByRole("button",{name:"NEURAL ENGINE"}));fireEvent.click(screen.getByRole("button",{name:"Preview selected speech preference"}));act(()=>jest.advanceTimersByTime(250));
+ expect(speakCortex).toHaveBeenCalledTimes(1);expect(browserSpeak).not.toHaveBeenCalled();expect(streamSpeak).not.toHaveBeenCalled();
 });
