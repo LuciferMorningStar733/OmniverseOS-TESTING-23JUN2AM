@@ -660,7 +660,7 @@ function newVoiceSessionId(){
 function VoiceSession({scope}) {
   const [fishEnabled,setFishEnabled]=useState(false);
   const fishEnabledRef=useRef(false);
-  const [phase, setPhase]                       = useState("idle");
+  const [phase, setPhaseState]                       = useState("idle");
   const [transcript, setTranscript]             = useState("");
   const [interimText, setInterimText]           = useState("");
   const [conversation, setConversation]         = useState([]);
@@ -708,6 +708,17 @@ function VoiceSession({scope}) {
   const bargeTranscriptRef  = useRef("");
   const wakeRecogRef        = useRef(null);
   const phaseRef            = useRef("idle");
+  const captureGenerationRef = useRef(0);
+  const wakeGenerationRef = useRef(0);
+  const bargeGenerationRef = useRef(0);
+  const setPhase = useCallback(next => { phaseRef.current = next; setPhaseState(next); }, []);
+  const queueCapture = useCallback((callback,delay,allowed=()=>true) => {
+    const owner=captureGenerationRef.current;
+    clearTimeout(autoListenTimerRef.current);
+    autoListenTimerRef.current=setTimeout(()=>{
+      if(active()&&owner===captureGenerationRef.current&&allowed())callback();
+    },delay);
+  },[active]);
   const startListeningRef   = useRef(null);
   const windowsRef          = useRef(windows);
   const activeIdRef         = useRef(activeId);
@@ -734,7 +745,6 @@ function VoiceSession({scope}) {
     const merged={...settingsRef.current,...sharedSpeechPreferences(next)};
     settingsRef.current=merged;setSettings(merged);
   }),[]);
-  useEffect(() => { phaseRef.current = phase; }, [phase]);
   useEffect(() => { windowsRef.current = windows; }, [windows]);
   useEffect(() => { activeIdRef.current = activeId; }, [activeId]);
 
@@ -776,6 +786,9 @@ function VoiceSession({scope}) {
 
   const retire = useCallback(()=>{
     mountedRef.current=false;
+    captureGenerationRef.current++;
+    wakeGenerationRef.current++;
+    bargeGenerationRef.current++;
     startedRef.current=false;
     fishEnabledRef.current=false;
     speechGenerationRef.current++;
@@ -838,23 +851,29 @@ function VoiceSession({scope}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const resetConversation = useCallback((silent = false) => {
-    if(!active())return;
-    abortRef.current?.abort();
+  const discardTurn = useCallback(() => {
+    captureGenerationRef.current++;
+    abortRef.current?.abort();abortRef.current=null;
     speechGenerationRef.current++;
-    cancelSpeechRef.current?.();cancelSpeechRef.current=null;
-    cancelSpeech();
+    bargeGenerationRef.current++;
     clearTimeout(autoListenTimerRef.current);
     clearTimeout(silenceTimerRef.current);
     clearTimeout(previewTimerRef.current);
-    startedRef.current=false;
+    startedRef.current=false;intentionalStopRef.current=true;
     bargeInActiveRef.current=false;
     for(const ref of [recogRef,bargeInRecogRef]){
       const r=ref.current;ref.current=null;
       if(r){r.onend=null;r.onerror=null;r.onresult=null;try{r.abort();}catch{try{r.stop();}catch{}}}
     }
+    cancelSpeechRef.current?.();cancelSpeechRef.current=null;cancelSpeech();
     transcriptRef.current="";
-    setPhase("idle");
+    setTranscript("");setInterimText("");setPhase("idle");
+    setDetectedEmotion("neutral");setIsLivePreviewing(false);
+  },[setPhase]);
+
+  const resetConversation = useCallback((silent = false) => {
+    if(!active())return;
+    discardTurn();
     setHistoryBadge(0);
     sessionIdRef.current=newVoiceSessionId();
     conversationRef.current=[];
@@ -866,7 +885,7 @@ function VoiceSession({scope}) {
     if (!silent) {
       toast.success("Local conversation cleared", { duration: 2000, style: { fontSize: 12 } });
     }
-  }, [active]);
+  }, [active, discardTurn]);
 
   // Conversation timeout
   useEffect(() => {
@@ -973,11 +992,9 @@ function VoiceSession({scope}) {
       setDetectedEmotion("neutral");
       if (settingsRef.current.autoResumeListen && settingsRef.current.continuousConversation) {
         clearTimeout(autoListenTimerRef.current);
-        autoListenTimerRef.current = setTimeout(() => {
-          if (mountedRef.current && !startedRef.current && phaseRef.current === "idle") {
-            startListeningRef.current?.();
-          }
-        }, 900);
+        queueCapture(()=>startListeningRef.current?.(),900,()=>
+          speechGeneration===speechGenerationRef.current&&settingsRef.current.autoResumeListen&&
+          settingsRef.current.continuousConversation&&!startedRef.current&&phaseRef.current==="idle");
       }
     };
 
@@ -1017,13 +1034,16 @@ function VoiceSession({scope}) {
       );
       return;
     }
-    if (startedRef.current) return;
-
+    if (startedRef.current || recogRef.current) return;
+    const owner=++captureGenerationRef.current;
+    const owns=()=>active()&&owner===captureGenerationRef.current;
+    abortRef.current?.abort();abortRef.current=null;
     clearTimeout(autoListenTimerRef.current);
     clearTimeout(silenceTimerRef.current);
     intentionalStopRef.current = false; // fresh session — any onend is unexpected until we say otherwise
 
     if (phaseRef.current === "speaking") {
+      speechGenerationRef.current++;
       cancelSpeechRef.current?.();
       cancelSpeechRef.current = null;
       cancelSpeech();
@@ -1053,7 +1073,7 @@ function VoiceSession({scope}) {
       clearTimeout(silenceTimerRef.current);
       setSilenceKey((k) => k + 1); // restart the countdown ring animation
       silenceTimerRef.current = setTimeout(() => {
-        if (startedRef.current && recogRef.current) {
+        if (owns()&&startedRef.current&&recogRef.current===r) {
           intentionalStopRef.current = true; // silence timeout = deliberate stop
           try { recogRef.current.stop(); } catch {}
         }
@@ -1064,7 +1084,7 @@ function VoiceSession({scope}) {
     resetSilenceTimer();
 
     r.onresult = (e) => {
-      if(!active()||recogRef.current!==r)return;
+      if(!owns()||recogRef.current!==r)return;
       resetSilenceTimer(); // extend window on every result
       networkRetryCountRef.current = 0; // successful speech resets the retry counter
       let finalText = "";
@@ -1092,7 +1112,9 @@ function VoiceSession({scope}) {
     };
 
     r.onerror = (e) => {
-      if(!active()||recogRef.current!==r)return;
+      if(!owns()||recogRef.current!==r)return;
+      const wasListening=phaseRef.current==="listening";
+      const wasStopped=intentionalStopRef.current;
       clearTimeout(silenceTimerRef.current);
       startedRef.current = false;
       if (mountedRef.current) {
@@ -1119,13 +1141,11 @@ function VoiceSession({scope}) {
         // The STT service doesn't support the detected language.
         // Retry silently with en-US once; if that also fails, give up.
         intentionalStopRef.current = true;
-        if (!langOverride) {
+        if (!langOverride&&!wasStopped) {
           // First attempt — fall back to en-US and retry.
-          setTimeout(() => {
-            if (mountedRef.current && !startedRef.current) {
-              startListeningRef.current?.(transcriptRef.current, "en-US");
-            }
-          }, 200);
+          const previous=transcriptRef.current;
+          recogRef.current=null;
+          queueCapture(()=>startListeningRef.current?.(previous,"en-US"),200,()=>owns()&&!startedRef.current);
         } else {
           // Already tried en-US — the service itself is unavailable.
           toast.error(
@@ -1138,18 +1158,16 @@ function VoiceSession({scope}) {
       } else if (e.error === "network") {
         // Transient network error — auto-retry if active listening, otherwise handle silently
         networkRetryCountRef.current += 1;
-        if (networkRetryCountRef.current <= NETWORK_RETRY_MAX && phaseRef.current === "listening") {
+        if (networkRetryCountRef.current <= NETWORK_RETRY_MAX && wasListening&&!wasStopped) {
           intentionalStopRef.current = false;
           const delay = 800 * networkRetryCountRef.current;
-          setTimeout(() => {
-            if (mountedRef.current && !startedRef.current && phaseRef.current === "listening") {
-              startListeningRef.current?.(transcriptRef.current, langOverride);
-            }
-          }, delay);
+          const previous=transcriptRef.current;
+          recogRef.current=null;
+          queueCapture(()=>startListeningRef.current?.(previous,langOverride),delay,()=>owns()&&!startedRef.current);
         } else {
           intentionalStopRef.current = true;
           networkRetryCountRef.current = 0;
-          if (phaseRef.current === "listening") {
+          if (wasListening) {
             setVoiceError("Speech recognition network connection interrupted.");
           }
         }
@@ -1164,7 +1182,12 @@ function VoiceSession({scope}) {
         // happen in ~1-2s). This is NOT the user intentionally stopping — the
         // silence timer (SILENCE_TIMEOUT_MS) drives deliberate stops. Mark as
         // non-intentional so onend's restart logic silently resumes the session.
-        intentionalStopRef.current = false;
+        intentionalStopRef.current = wasStopped;
+        if(!wasStopped){
+          const previous=transcriptRef.current;
+          recogRef.current=null;
+          queueCapture(()=>startListeningRef.current?.(previous,langOverride),150,()=>owns()&&!startedRef.current);
+        }
 
       } else {
         // Unexpected error — surface the code so it's debuggable.
@@ -1174,10 +1197,13 @@ function VoiceSession({scope}) {
           { duration: 5000 },
         );
       }
+      if(recogRef.current===r){
+        recogRef.current=null;transcriptRef.current="";setTranscript("");
+      }
     };
 
     r.onend = async () => {
-      if(!active()||recogRef.current!==r)return;
+      if(!owns()||recogRef.current!==r)return;
       recogRef.current=null;
       clearTimeout(silenceTimerRef.current);
       startedRef.current = false;
@@ -1187,11 +1213,7 @@ function VoiceSession({scope}) {
         // Android Chrome fires onend early even with continuous=true (network-dependent STT).
         // If the stop was NOT intentional and we're still in listening phase, silently restart.
         if (!intentionalStopRef.current && mountedRef.current && phaseRef.current === "listening") {
-          setTimeout(() => {
-            if (mountedRef.current && phaseRef.current === "listening" && !startedRef.current) {
-              startListeningRef.current?.();
-            }
-          }, 150);
+          queueCapture(()=>startListeningRef.current?.(),150,()=>owns()&&phaseRef.current==="listening"&&!startedRef.current);
           return;
         }
         if (mountedRef.current) setPhase("idle");
@@ -1209,16 +1231,18 @@ function VoiceSession({scope}) {
       setPhase("thinking");
 
       const sessionId=sessionIdRef.current;
+      // Create cancellation owner before any awaited action. A committed action
+      // is not undone by cancel; only subsequent response processing stops.
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      const turnActive=()=>owns()&&!ctrl.signal.aborted&&sessionId===sessionIdRef.current;
       const detectedActions = parseActions(text);
       let actionResults = [];
       if (detectedActions.length > 0) {
         actionResults = await executeActions(detectedActions, { openApp }).catch(() => []);
       }
-      if (!active()||sessionId!==sessionIdRef.current) return;
-
-      abortRef.current?.abort();
-      const ctrl = new AbortController();
-      abortRef.current = ctrl;
+      if (!turnActive()) return;
 
       const historyToSend = conversationRef.current.slice(-20).map((m) => ({
         role: m.role, content: m.content,
@@ -1256,16 +1280,16 @@ function VoiceSession({scope}) {
             history: historyToSend,
             system: systemPrompt,
           },
-          (delta) => { if(active()&&!ctrl.signal.aborted)fullResponse += delta; },
+          (delta) => { if(turnActive())fullResponse += delta; },
           // onStatus — discard partial content when a provider retry is triggered
           // so the TTS doesn't speak a fragment from the failed attempt followed
           // by the full response from the retry (duplicate/garbled output).
           (status) => {
-            if (status?.stage === "switching") fullResponse = "";
+            if (turnActive()&&status?.stage === "switching") fullResponse = "";
           },
           ctrl.signal, undefined, undefined, undefined, scope,
         );
-        if (!active() || ctrl.signal.aborted || sessionId!==sessionIdRef.current) return;
+        if (!turnActive()) return;
 
         // Strip any internal CMD syntax that may have leaked into the voice response.
         // CMD tags ([CMD:...]) are meant for the desktop UI action system, not TTS.
@@ -1286,7 +1310,7 @@ function VoiceSession({scope}) {
         }
       } catch (err) {
         if (err?.name === "AbortError") return; // user cancelled — not a failure
-        if (!active()||sessionId!==sessionIdRef.current) return;
+        if (!turnActive()) return;
         setPhase("idle");
 
         // Categorise the failure so the toast is informative, not generic.
@@ -1313,20 +1337,24 @@ function VoiceSession({scope}) {
     try { r.start(); } catch (e) {
       clearTimeout(silenceTimerRef.current);
       startedRef.current = false;
+      recogRef.current=null;
       setPhase("idle");
       toast.error("Failed to start microphone. Please try again.");
     }
-  }, [speakBrowser, openApp, appendToConversation, resetConversation, active, scope]);
+  }, [speakBrowser, openApp, appendToConversation, resetConversation, active, scope, queueCapture, setPhase]);
 
   useEffect(() => { startListeningRef.current = startListening; }, [startListening]);
 
   const stopListening = useCallback(() => {
     clearTimeout(silenceTimerRef.current);
+    if(intentionalStopRef.current&&recogRef.current)return;
     intentionalStopRef.current = true; // user tapped stop = intentional
-    try { recogRef.current?.stop(); } catch {}
-    startedRef.current = false;
-    if (mountedRef.current) setPhase("idle");
-  }, []);
+    // Stop submits the active final transcript, once. Keep ownership until
+    // onend; a second click cannot replace the recognizer in the meantime.
+    const r=recogRef.current;
+    if(!r){discardTurn();return;}
+    try { r.stop(); } catch { discardTurn(); }
+  }, [discardTurn]);
 
   // ── Wake word ─────────────────────────────────────────────────────────────
   const startWakeWord = useCallback(() => {
@@ -1334,6 +1362,8 @@ function VoiceSession({scope}) {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) return;
     if (wakeRecogRef.current) return;
+    const owner=++wakeGenerationRef.current;
+    const owns=()=>active()&&owner===wakeGenerationRef.current&&settingsRef.current.wakeWordEnabled;
 
     const r = new SR();
     r.continuous     = true;
@@ -1364,7 +1394,7 @@ function VoiceSession({scope}) {
       if(!active()||wakeRecogRef.current!==r)return;
       if (e.error === "aborted") return;
       setTimeout(() => {
-        if (mountedRef.current && settingsRef.current.wakeWordEnabled) {
+        if (owns()&&wakeRecogRef.current===r) {
           wakeRecogRef.current = null;
           startWakeWord();
         }
@@ -1375,7 +1405,7 @@ function VoiceSession({scope}) {
       if(!active()||wakeRecogRef.current!==r)return;
       wakeRecogRef.current = null;
       if (mountedRef.current && settingsRef.current.wakeWordEnabled) {
-        setTimeout(() => { if (mountedRef.current) startWakeWord(); }, 500);
+        setTimeout(() => { if (owns()&&!wakeRecogRef.current) startWakeWord(); }, 500);
       }
     };
 
@@ -1384,6 +1414,7 @@ function VoiceSession({scope}) {
   }, [startListening, active]);
 
   const stopWakeWord = useCallback(() => {
+    wakeGenerationRef.current++;
     if (wakeRecogRef.current) {
       wakeRecogRef.current.onresult = null;
       wakeRecogRef.current.onend  = null;
@@ -1397,6 +1428,7 @@ function VoiceSession({scope}) {
   // Uses the browser's built-in AEC so Cortex's own TTS audio is filtered out.
   // Only triggers when a real utterance (≥3 chars) is detected mid-playback.
   const stopBargeInDetector = useCallback(() => {
+    bargeGenerationRef.current++;
     bargeInActiveRef.current = false;
     bargeTranscriptRef.current = "";
     if (bargeInRecogRef.current) {
@@ -1415,10 +1447,11 @@ function VoiceSession({scope}) {
     if (bargeInRecogRef.current) return; // already running
 
     bargeInActiveRef.current = true;
+    const owner=++bargeGenerationRef.current;
     bargeTranscriptRef.current = "";
 
     const tryStart = () => {
-      if (!bargeInActiveRef.current || !active()) return;
+      if (!bargeInActiveRef.current || !active() || owner!==bargeGenerationRef.current || !settingsRef.current.bargeIn) return;
       if (bargeInRecogRef.current) return;
 
       const r = new SR();
@@ -1461,9 +1494,7 @@ function VoiceSession({scope}) {
           // Brief pause then start main recognition with the words already
           // captured by the detector, so the interruption becomes the next
           // turn instead of being silently discarded.
-          setTimeout(() => {
-            if (mountedRef.current) startListeningRef.current?.(interruption);
-          }, 120);
+          queueCapture(()=>startListeningRef.current?.(interruption),120,()=>owner===bargeGenerationRef.current&&settingsRef.current.bargeIn&&phaseRef.current==="idle");
         }
       };
 
@@ -1562,15 +1593,13 @@ function VoiceSession({scope}) {
       stopListening();
     } else if (phase === "speaking") {
       stopSpeaking();
-      setTimeout(() => { if (mountedRef.current) startListening(); }, 150);
+      queueCapture(()=>startListening(),150,()=>phaseRef.current==="idle");
     } else if (phase === "thinking") {
-      stopSpeaking();
-      abortRef.current?.abort();
-      if (mountedRef.current) setPhase("idle");
+      discardTurn();
     } else {
       startListening();
     }
-  }, [phase, startListening, stopListening, stopSpeaking, active]);
+  }, [phase, startListening, stopListening, stopSpeaking, active, discardTurn, queueCapture]);
 
   // ── Voice preview ─────────────────────────────────────────────────────────
   const handleVoicePreview = useCallback((voiceName) => {
@@ -1808,12 +1837,10 @@ function VoiceSession({scope}) {
                 if (isSpeaking) {
                   stopSpeaking();
                   if (settings.continuousConversation && settings.autoResumeListen) {
-                    setTimeout(() => { if (mountedRef.current) startListening(); }, 150);
+                    queueCapture(()=>startListening(),150,()=>phaseRef.current==="idle"&&settingsRef.current.continuousConversation&&settingsRef.current.autoResumeListen);
                   }
                 } else if (isThinking) {
-                  stopSpeaking();
-                  abortRef.current?.abort();
-                  if (mountedRef.current) setPhase("idle");
+                  discardTurn();
                 }
               }}
               style={{
@@ -2005,7 +2032,6 @@ function VoiceSession({scope}) {
             </div>
             <div style={{ display: "flex", gap: 8 }}>
               {conversation.length > 0 && (
-                <>
                   <button
                     onClick={() => {
                       if(!active())return;
@@ -2028,6 +2054,7 @@ function VoiceSession({scope}) {
                     <i className="fa-solid fa-copy" style={{ fontSize: 8 }} />
                     Export
                   </button>
+              )}
                   <button
                     onClick={() => resetConversation()}
                     style={{
@@ -2042,8 +2069,6 @@ function VoiceSession({scope}) {
                     <i className="fa-solid fa-trash" style={{ fontSize: 8 }} />
                     Clear
                   </button>
-                </>
-              )}
             </div>
           </div>
 

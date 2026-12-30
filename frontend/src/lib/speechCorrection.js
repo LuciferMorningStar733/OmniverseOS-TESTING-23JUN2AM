@@ -140,10 +140,7 @@ export function normalizeTranscript(rawTranscript, context = {}) {
     const elapsed = performance.now() - start;
     console.debug(
       `[SpeechCorrection] ${elapsed.toFixed(2)}ms | ` +
-      `confidence=${profile.confidence} | ` +
-      `signals=[${profile.signals.join(', ')}] | ` +
-      `in="${rawTranscript.slice(0, 40)}" → ` +
-      `out="${corrected.slice(0, 40)}"`
+      `confidence=${profile.confidence} | changed=${corrected !== rawTranscript}`
     );
   }
 

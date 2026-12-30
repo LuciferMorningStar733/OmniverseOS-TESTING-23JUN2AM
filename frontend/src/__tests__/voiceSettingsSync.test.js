@@ -228,3 +228,100 @@ test("failed selected engine preview does not invoke browser fallback",async()=>
  fireEvent.click(screen.getByRole("button",{name:"NEURAL ENGINE"}));fireEvent.click(screen.getByRole("button",{name:"Preview selected speech preference"}));act(()=>jest.advanceTimersByTime(250));
  expect(speakCortex).toHaveBeenCalledTimes(1);expect(browserSpeak).not.toHaveBeenCalled();expect(streamSpeak).not.toHaveBeenCalled();
 });
+
+test("Stop retains recognizer ownership until final onend; repeated stop cannot submit twice",async()=>{
+ const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockImplementation(async (data,delta)=>delta("Fixture answer"));
+ commitVoiceSettings({voiceFeedback:false,autoResumeListen:false});
+ try{
+  await act(async()=>render(<Voice/>));const mic=screen.getByRole("button",{name:"Fixture microphone"});
+  fireEvent.click(mic);const r=fake.instances[0],end=r.onend;
+  act(()=>utter(r,"tell me a story"));fireEvent.click(mic);fireEvent.click(mic);
+  expect(r.stop).toHaveBeenCalledTimes(1);expect(fake.instances).toHaveLength(1);
+  await act(async()=>{await end();await end();});
+  expect(stream).toHaveBeenCalledTimes(1);expect(stream.mock.calls[0][0].message).toBe("tell me a story");
+ }finally{stream.mockRestore();fake.restore();}
+});
+
+test("Clear while listening discards stale final result and pending retry",async()=>{
+ jest.useFakeTimers();const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockResolvedValue();
+ try{
+  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"Fixture microphone"}));
+  const r=fake.instances[0],end=r.onend,result=r.onresult;
+  act(()=>utter(r,"tell me a story"));
+  fireEvent.click(screen.getByRole("button",{name:"MISSION LOG"}));
+  fireEvent.click(screen.getByRole("button",{name:"Clear"}));
+  expect(r.abort).toHaveBeenCalledTimes(1);
+  await act(async()=>{result({resultIndex:0,results:[]});await end();jest.advanceTimersByTime(2000);});
+  expect(stream).not.toHaveBeenCalled();expect(fake.instances).toHaveLength(1);
+ }finally{stream.mockRestore();fake.restore();}
+});
+
+test("Cancel during pending OS action prevents an AI follow-up after action resolves",async()=>{
+ const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockResolvedValue();
+ const actions=require("../lib/cortexActions");
+ let finish;const parse=jest.spyOn(actions,"parseActions").mockReturnValue([{type:"open_app",appId:"notes"}]);
+ const exec=jest.spyOn(actions,"executeActions").mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
+ try{
+  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"Fixture microphone"}));
+  const r=fake.instances[0];act(()=>utter(r,"open notes"));
+  let pending;await act(async()=>{pending=r.onend();await Promise.resolve();});
+  expect(exec).toHaveBeenCalledTimes(1);fireEvent.click(screen.getByRole("button",{name:"CANCEL"}));
+  await act(async()=>{finish([]);await pending;});
+  expect(stream).not.toHaveBeenCalled();
+ }finally{exec.mockRestore();parse.mockRestore();stream.mockRestore();fake.restore();}
+});
+
+test("Clearing after speech completion prevents scheduled auto-resume recognition",async()=>{
+ jest.useFakeTimers();const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockImplementation(async(data,delta)=>delta("Fixture answer"));
+ let speech;
+ speakCortex.mockImplementation((text,opts)=>{speech=opts;return {cancel:jest.fn()};});
+ commitVoiceSettings({voiceFeedback:true,autoResumeListen:true,continuousConversation:true});
+ try{
+  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"Fixture microphone"}));
+  const r=fake.instances[0];act(()=>utter(r,"tell me a story"));await act(async()=>{await r.onend();});
+  act(()=>{speech.onStart();speech.onEnd();});
+  fireEvent.click(screen.getByRole("button",{name:/MISSION LOG/}));
+  fireEvent.click(screen.getByRole("button",{name:"Clear"}));
+  act(()=>jest.advanceTimersByTime(1600));
+  expect(fake.instances).toHaveLength(1);
+ }finally{stream.mockRestore();fake.restore();}
+});
+
+test("STT debug diagnostic contains no raw or corrected utterance",()=>{
+ const log=jest.spyOn(console,"debug").mockImplementation(()=>{});
+ try{
+  const {normalizeTranscript}=require("../lib/speechCorrection");
+  normalizeTranscript("fixture private mike volume test");
+  expect(log).toHaveBeenCalledWith(expect.stringContaining("confidence="));
+  expect(log.mock.calls.flat().join(" ")).not.toMatch(/fixture private|mike volume|mic volume/i);
+ }finally{log.mockRestore();}
+});
+
+test("Clear invalidates a pending recognition language retry and ignores stale end",async()=>{
+ jest.useFakeTimers();const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockResolvedValue();
+ try{
+  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"Fixture microphone"}));
+  const r=fake.instances[0],end=r.onend;act(()=>utter(r,"tell me a story"));
+  act(()=>r.onerror({error:"language-not-supported"}));
+  fireEvent.click(screen.getByRole("button",{name:"MISSION LOG"}));
+  fireEvent.click(screen.getByRole("button",{name:"Clear"}));
+  await act(async()=>{await end();jest.advanceTimersByTime(1000);});
+  expect(fake.instances).toHaveLength(1);expect(stream).not.toHaveBeenCalled();
+ }finally{stream.mockRestore();fake.restore();}
+});
+test("Cancel during response stream aborts current signal; old completion cannot overwrite next turn",async()=>{
+ const fake=installRecognition();let resolveOld;
+ const stream=jest.spyOn(aiApi,"chatStreamResilient").mockImplementationOnce((data,delta)=>new Promise(resolve=>{resolveOld=()=>{delta("Fixture obsolete");resolve();};})).mockImplementationOnce(async(data,delta)=>{delta("Fixture current");});
+ commitVoiceSettings({voiceFeedback:false});
+ try{
+  await act(async()=>render(<Voice/>));const mic=screen.getByRole("button",{name:"Fixture microphone"});fireEvent.click(mic);
+  const r=fake.instances[0];act(()=>utter(r,"tell me a story"));
+  let pending;await act(async()=>{pending=r.onend();await Promise.resolve();});
+  const signal=stream.mock.calls[0][3];fireEvent.click(screen.getByRole("button",{name:"CANCEL"}));expect(signal.aborted).toBe(true);
+  fireEvent.click(mic);act(()=>utter(fake.instances[1],"tell me a different story"));await act(async()=>{await fake.instances[1].onend();});
+  await act(async()=>{resolveOld();await pending;});
+  fireEvent.click(screen.getByRole("button",{name:/MISSION LOG/}));
+  expect(screen.getByText("Fixture current")).toBeInTheDocument();expect(screen.queryByText("Fixture obsolete")).not.toBeInTheDocument();
+  expect(stream).toHaveBeenCalledTimes(2);
+ }finally{stream.mockRestore();fake.restore();}
+});
