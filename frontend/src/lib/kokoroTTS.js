@@ -89,27 +89,36 @@ export function kokoroSpeak(rawText, {
     }
   };
 
+  const ctrl = new AbortController();
+  let timer = null;
+  const releaseDeadline = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    signal?.removeEventListener("abort", cancel);
+  };
   const cancel = () => {
+    if (cancelled) return;
     cancelled = true;
+    releaseDeadline();
+    ctrl.abort();
     cleanup();
   };
 
+  if (signal?.aborted) { cancel(); return cancel; }
   (async () => {
     try {
       const token = localStorage.getItem("omniverse_token");
 
       // ── Timeout + outer abort signal ───────────────────────────────────
-      const ctrl  = new AbortController();
-      const timer = setTimeout(
+      timer = setTimeout(
         () => ctrl.abort(new DOMException("Kokoro TTS fetch timeout", "TimeoutError")),
         KOKORO_FETCH_TIMEOUT_MS,
       );
-      const onOuter = () => ctrl.abort();
-      signal?.addEventListener("abort", onOuter, { once: true });
+      signal?.addEventListener("abort", cancel, { once: true });
 
-      let res;
+      let blob;
       try {
-        res = await fetch(`${API}/ai/tts-kokoro`, {
+        const res = await fetch(`${API}/ai/tts-kokoro`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -122,25 +131,25 @@ export function kokoroSpeak(rawText, {
           }),
           signal: ctrl.signal,
         });
+
+        if (cancelled) return;
+
+        if (!res.ok) {
+          let errMsg = `Kokoro TTS HTTP ${res.status}`;
+          if (res.status === 503) errMsg = "Kokoro TTS: model not yet installed on server — run: pip install kokoro-onnx soundfile";
+          if (res.status === 502) errMsg = "Kokoro TTS synthesis failed — check backend logs";
+          const err = new Error(errMsg);
+          err.status = res.status;
+          console.error("[KokoroTTS]", errMsg);
+          throw err;
+        }
+
+        blob = await res.blob();
       } finally {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", onOuter);
+        releaseDeadline();
       }
-
       if (cancelled) return;
-
-      if (!res.ok) {
-        let errMsg = `Kokoro TTS HTTP ${res.status}`;
-        if (res.status === 503) errMsg = "Kokoro TTS: model not yet installed on server — run: pip install kokoro-onnx soundfile";
-        if (res.status === 502) errMsg = "Kokoro TTS synthesis failed — check backend logs";
-        const err = new Error(errMsg);
-        err.status = res.status;
-        console.error("[KokoroTTS]", errMsg);
-        throw err;
-      }
-
-      const blob = await res.blob();
-      if (cancelled) return;
+      if (ctrl.signal.aborted) throw new Error("Speech request expired or was cancelled");
 
       if (!blob || blob.size === 0) {
         throw new Error("Kokoro TTS returned empty audio");
@@ -154,9 +163,7 @@ export function kokoroSpeak(rawText, {
       audioEl = audio;
 
       audio.onended = () => {
-        const wasUrl = objectUrl;
         cleanup();
-        if (wasUrl) { try { URL.revokeObjectURL(wasUrl); } catch {} }
         if (!cancelled) onEnd?.();
       };
 
@@ -169,7 +176,7 @@ export function kokoroSpeak(rawText, {
 
       try {
         await audio.play();
-        onStart?.();
+        if (!cancelled) onStart?.();
       } catch (playErr) {
         cleanup();
         if (!cancelled) onError?.(playErr);

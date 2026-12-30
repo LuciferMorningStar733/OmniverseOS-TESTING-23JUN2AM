@@ -48,27 +48,36 @@ export function fishSpeak(rawText, {
     }
   };
 
+  const ctrl = new AbortController();
+  let timer = null;
+  const releaseDeadline = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    signal?.removeEventListener("abort", cancel);
+  };
   const cancel = () => {
+    if (cancelled) return;
     cancelled = true;
+    releaseDeadline();
+    ctrl.abort();
     cleanup();
   };
 
+  if (signal?.aborted) { cancel(); return cancel; }
   (async () => {
     try {
       const token = localStorage.getItem("omniverse_token");
 
       // ── Build combined timeout + outer abort signal ─────────────────────
-      const ctrl  = new AbortController();
-      const timer = setTimeout(
+      timer = setTimeout(
         () => ctrl.abort(new DOMException("Fish TTS fetch timeout", "TimeoutError")),
         FISH_FETCH_TIMEOUT_MS,
       );
-      const onOuter = () => ctrl.abort();
-      signal?.addEventListener("abort", onOuter, { once: true });
+      signal?.addEventListener("abort", cancel, { once: true });
 
-      let res;
+      let blob;
       try {
-        res = await fetch(`${API}/ai/tts-fish`, {
+        const res = await fetch(`${API}/ai/tts-fish`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -77,28 +86,28 @@ export function fishSpeak(rawText, {
           body: JSON.stringify({ text: rawText }),
           signal: ctrl.signal,
         });
+
+        if (cancelled) return;
+
+        if (!res.ok) {
+          let errMsg = `Fish TTS HTTP ${res.status}`;
+          if (res.status === 402) errMsg = "Fish Audio: Insufficient credits — add credits at fish.audio/app/developers";
+          if (res.status === 401) errMsg = "Fish Audio: Invalid API key — check FISHAUDIO_API_KEY in Render environment";
+          if (res.status === 403) errMsg = "Fish Audio: API key access denied";
+          if (res.status === 429) errMsg = "Fish Audio: Rate limited — try again shortly";
+          if (res.status === 503) errMsg = "Fish Audio: API key not configured on server";
+          const err = new Error(errMsg);
+          err.status = res.status;
+          console.error("[FishTTS]", errMsg);
+          throw err;
+        }
+
+        blob = await res.blob();
       } finally {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", onOuter);
+        releaseDeadline();
       }
-
       if (cancelled) return;
-
-      if (!res.ok) {
-        let errMsg = `Fish TTS HTTP ${res.status}`;
-        if (res.status === 402) errMsg = "Fish Audio: Insufficient credits — add credits at fish.audio/app/developers";
-        if (res.status === 401) errMsg = "Fish Audio: Invalid API key — check FISHAUDIO_API_KEY in Render environment";
-        if (res.status === 403) errMsg = "Fish Audio: API key access denied";
-        if (res.status === 429) errMsg = "Fish Audio: Rate limited — try again shortly";
-        if (res.status === 503) errMsg = "Fish Audio: API key not configured on server";
-        const err = new Error(errMsg);
-        err.status = res.status;
-        console.error("[FishTTS]", errMsg);
-        throw err;
-      }
-
-      const blob = await res.blob();
-      if (cancelled) return;
+      if (ctrl.signal.aborted) throw new Error("Speech request expired or was cancelled");
 
       if (!blob || blob.size === 0) {
         throw new Error("Fish TTS returned empty audio");
@@ -112,13 +121,7 @@ export function fishSpeak(rawText, {
       audioEl = audio;
 
       audio.onended = () => {
-        const wasObjectUrl = objectUrl;
         cleanup();
-        // Revoke the URL we just used (cleanup already nulled objectUrl,
-        // so keep a local ref above)
-        if (wasObjectUrl) {
-          try { URL.revokeObjectURL(wasObjectUrl); } catch {}
-        }
         if (!cancelled) onEnd?.();
       };
 
@@ -133,7 +136,7 @@ export function fishSpeak(rawText, {
       // Cortex response the gesture is the user's mic tap — typically fine.
       try {
         await audio.play();
-        onStart?.();
+        if (!cancelled) onStart?.();
       } catch (playErr) {
         cleanup();
         if (!cancelled) onError?.(playErr);

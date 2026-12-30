@@ -167,7 +167,8 @@ export function loadVoices() {
 // Returns a cancel() function. Handles:
 //   - Chrome's ~15 s stall bug (keepAlive interval)
 //   - utterance error classification
-//   - interrupted / cancelled → treated as normal end (not an error)
+//   - explicit cancellation is silent; unexpected interruption is an error
+let activeBrowserSpeech = null;
 
 export function browserSpeak(text, {
   voice       = null,   // SpeechSynthesisVoice | null
@@ -178,14 +179,14 @@ export function browserSpeak(text, {
   onEnd       = null,
   onError     = null,
   onBoundary  = null,
+  signal      = null,
 } = {}) {
   if (!isBrowserTTSSupported()) {
     onError?.(new Error("SpeechSynthesis is not supported in this browser"));
     return () => {};
   }
 
-  // Cancel any ongoing speech before starting
-  window.speechSynthesis.cancel();
+  if (signal?.aborted) return () => {};
 
   const utterance = new window.SpeechSynthesisUtterance(text);
   utterance.rate   = Math.min(2.0, Math.max(0.1, rate));
@@ -210,51 +211,77 @@ export function browserSpeak(text, {
   if (targetVoice) utterance.voice = targetVoice;
 
   let keepAliveTimer = null;
-  let cancelled = false;
-
-  utterance.onstart = () => { onStart?.(); };
-
-  utterance.onend = () => {
+  let settled = false;
+  const owns = () => !settled && activeBrowserSpeech === session;
+  const release = () => {
+    settled = true;
     clearInterval(keepAliveTimer);
+    signal?.removeEventListener("abort", cancel);
+    utterance.onstart = null;
+    utterance.onend = null;
+    utterance.onerror = null;
+    utterance.onboundary = null;
+    if (activeBrowserSpeech === session) activeBrowserSpeech = null;
+  };
+  const cancel = () => {
+    if (settled) return;
+    const owned = owns();
+    release();
+    // Browser cancel() is global. An old handle must never cancel a
+    // newer utterance which has already replaced this one.
+    if (owned) window.speechSynthesis.cancel();
+  };
+  const session = {
+    cancel,
+    interrupt: () => {
+      if (settled) return;
+      release();
+      onError?.(new Error("Browser speech was replaced before it completed"));
+    },
+  };
+  const previous = activeBrowserSpeech;
+  activeBrowserSpeech = session;
+  previous?.interrupt();
+  if (!owns()) return cancel;
+  signal?.addEventListener("abort", cancel, { once: true });
+  if (signal?.aborted) { cancel(); return cancel; }
+
+  utterance.onstart = () => { if (owns()) onStart?.(); };
+  utterance.onend = () => {
+    if (!owns()) return;
+    release();
     onEnd?.();
   };
-
-  utterance.onerror = (event) => {
-    clearInterval(keepAliveTimer);
-    const err = event.error || "";
-    // interrupted / cancelled are intentional stops — treat as normal end
-    if (err === "interrupted" || err === "cancelled" || err === "cancel") {
-      onEnd?.();
-    } else {
-      onError?.(new Error(`SpeechSynthesis error: ${err}`));
-    }
+  utterance.onerror = event => {
+    if (!owns()) return;
+    release();
+    onError?.(new Error(`SpeechSynthesis error: ${event?.error || "unknown"}`));
   };
+  if (onBoundary) utterance.onboundary = event => { if (owns()) onBoundary(event); };
 
-  if (onBoundary) utterance.onboundary = onBoundary;
-
-  window.speechSynthesis.speak(utterance);
-
-  // ── Chrome keepAlive workaround ───────────────────────────────────────
-  // Chrome cancels speech after ~15 s in some versions. Pausing and
-  // immediately resuming every 10 s prevents this without audible glitch.
-  const ua = navigator.userAgent || "";
-  const isChrome = ua.includes("Chrome") && !ua.includes("Edg");
-  if (isChrome) {
-    keepAliveTimer = setInterval(() => {
-      if (!window.speechSynthesis.speaking) {
-        clearInterval(keepAliveTimer);
-        return;
-      }
-      window.speechSynthesis.pause();
-      window.speechSynthesis.resume();
-    }, 10000);
-  }
-
-  const cancel = () => {
-    cancelled = true;
-    clearInterval(keepAliveTimer);
+  try {
     window.speechSynthesis.cancel();
-  };
+    if (!owns()) return cancel;
+    window.speechSynthesis.speak(utterance);
+    // A synchronous completion/error may have retired this utterance.
+    const ua = navigator.userAgent || "";
+    if (owns() && ua.includes("Chrome") && !ua.includes("Edg")) {
+      keepAliveTimer = setInterval(() => {
+        if (!owns() || !window.speechSynthesis.speaking) {
+          clearInterval(keepAliveTimer);
+          return;
+        }
+        window.speechSynthesis.pause();
+        window.speechSynthesis.resume();
+      }, 10000);
+    }
+  } catch (error) {
+    if (owns()) {
+      release();
+      window.speechSynthesis.cancel();
+      onError?.(error);
+    }
+  }
 
   return cancel;
 }
@@ -265,5 +292,6 @@ export function isSpeaking() {
 }
 
 export function cancelSpeech() {
-  window.speechSynthesis?.cancel();
+  if (activeBrowserSpeech) activeBrowserSpeech.cancel();
+  else window.speechSynthesis?.cancel();
 }

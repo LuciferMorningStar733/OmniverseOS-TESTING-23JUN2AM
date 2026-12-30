@@ -70,26 +70,35 @@ export function edgeSpeak(rawText, {
     }
   };
 
+  const ctrl = new AbortController();
+  let timer = null;
+  const releaseDeadline = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    signal?.removeEventListener("abort", cancel);
+  };
   const cancel = () => {
+    if (cancelled) return;
     cancelled = true;
+    releaseDeadline();
+    ctrl.abort();
     cleanup();
   };
 
+  if (signal?.aborted) { cancel(); return cancel; }
   (async () => {
     try {
       const token = localStorage.getItem("omniverse_token");
 
-      const ctrl  = new AbortController();
-      const timer = setTimeout(
+      timer = setTimeout(
         () => ctrl.abort(new DOMException("Edge TTS fetch timeout", "TimeoutError")),
         EDGE_FETCH_TIMEOUT_MS,
       );
-      const onOuter = () => ctrl.abort();
-      signal?.addEventListener("abort", onOuter, { once: true });
+      signal?.addEventListener("abort", cancel, { once: true });
 
-      let res;
+      let blob;
       try {
-        res = await fetch(`${API}/ai/tts-edge`, {
+        const res = await fetch(`${API}/ai/tts-edge`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -98,21 +107,21 @@ export function edgeSpeak(rawText, {
           body: JSON.stringify({ text: rawText, voice }),
           signal: ctrl.signal,
         });
+
+        if (cancelled) return;
+
+        if (!res.ok) {
+          const errMsg = `Edge TTS HTTP ${res.status}`;
+          console.error("[EdgeTTS]", errMsg);
+          throw new Error(errMsg);
+        }
+
+        blob = await res.blob();
       } finally {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", onOuter);
+        releaseDeadline();
       }
-
       if (cancelled) return;
-
-      if (!res.ok) {
-        const errMsg = `Edge TTS HTTP ${res.status}`;
-        console.error("[EdgeTTS]", errMsg);
-        throw new Error(errMsg);
-      }
-
-      const blob = await res.blob();
-      if (cancelled) return;
+      if (ctrl.signal.aborted) throw new Error("Speech request expired or was cancelled");
 
       if (blob.size < 100) {
         throw new Error("Edge TTS returned empty or invalid audio payload");

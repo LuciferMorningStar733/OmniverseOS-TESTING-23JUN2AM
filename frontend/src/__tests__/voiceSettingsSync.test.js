@@ -82,12 +82,12 @@ test("Voice actual Neural Engine receives Settings updates, selection and speed 
  expect(speakCortex).not.toHaveBeenCalled();expect(streamSpeak).not.toHaveBeenCalled();expect(browserSpeak).not.toHaveBeenCalled();
  expect(adapter).not.toHaveBeenCalled();
 });
-test("explicit stream gallery names match route; only a preview click invokes mocked stream with chosen voice",async()=>{
+test("explicit stream gallery names match route; only a preview click invokes the selected manager with chosen stream voice",async()=>{
  commitVoiceSettings({voiceEngine:"stream",rate:.9,volume:.7});
  await act(async()=>{render(<Voice/>);});const voice=within(screen.getByTestId("voice-app"));
  fireEvent.click(voice.getByRole("button",{name:"NEURAL ENGINE"}));expect(voice.getByText("StreamElements Voice Selection")).toBeInTheDocument();
  expect(voice.queryByText("Fish Audio Human Voice")).not.toBeInTheDocument();const tryButtons=voice.getAllByRole("button",{name:"Try"});
- expect(streamSpeak).not.toHaveBeenCalled();fireEvent.click(tryButtons[0]);expect(streamSpeak).toHaveBeenCalledTimes(1);expect(streamSpeak.mock.calls[0][1]).toMatchObject({voiceId:"Brian",rate:.9,volume:.7});
+ expect(speakCortex).not.toHaveBeenCalled();fireEvent.click(tryButtons[0]);expect(speakCortex).toHaveBeenCalledTimes(1);expect(speakCortex.mock.calls[0][1]).toMatchObject({voiceEngine:"stream",streamVoiceId:"Brian",rate:.9,volume:.7});expect(streamSpeak).not.toHaveBeenCalled();
 });
 test("Voice actual preview separate button uses explicitly selected engine, mock only",async()=>{
  jest.useFakeTimers();
@@ -489,5 +489,31 @@ test("Discard selected voice turn aborts its capture and sends no selected conte
   const r=fake.instances[0],end=r.onend;act(()=>utter(r,"tell me a story"));
   fireEvent.click(screen.getByRole("button",{name:"Discard selected voice turn"}));expect(r.abort).toHaveBeenCalledTimes(1);
   await act(async()=>{await end();});expect(stream).not.toHaveBeenCalled();expect(screen.queryByRole("button",{name:"Discard selected voice turn"})).not.toBeInTheDocument();
+ }finally{stream.mockRestore();fake.restore();}
+});
+
+test("Voice gallery timeout restores the Try control, shows selected error and cannot invoke fallback",async()=>{
+ commitVoiceSettings({voiceEngine:"stream"});let callbacks;
+ speakCortex.mockImplementation((_,opts)=>{callbacks=opts;return {cancel:jest.fn()};});
+ await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"NEURAL ENGINE"}));
+ fireEvent.click(screen.getAllByRole("button",{name:"Try"})[0]);
+ expect(screen.getByRole("button",{name:"Stop"})).toBeInTheDocument();
+ act(()=>callbacks.onError(new Error("StreamElements did not start within 30 seconds. Speech stopped; no other speech engine was attempted.")));
+ expect(screen.queryByRole("button",{name:"Stop"})).not.toBeInTheDocument();
+ expect(screen.getAllByRole("button",{name:"Try"}).length).toBeGreaterThan(1);
+ expect(speakCortex).toHaveBeenCalledTimes(1);expect(browserSpeak).not.toHaveBeenCalled();expect(streamSpeak).not.toHaveBeenCalled();
+});
+
+test("Voice ongoing selected speech error preserves actual displayed response and never restarts microphone",async()=>{
+ jest.useFakeTimers();const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockImplementation(async(data,delta)=>delta("Fixture answer preserved"));
+ let speech;speakCortex.mockImplementation((_,opts)=>{speech=opts;return {cancel:jest.fn()};});
+ commitVoiceSettings({voiceFeedback:true,autoResumeListen:true,continuousConversation:true,voiceEngine:"edge"});
+ try{
+  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"Fixture microphone"}));
+  const r=fake.instances[0];act(()=>utter(r,"tell me a story"));await act(async()=>{await r.onend();});
+  expect(speech.voiceEngine).toBe("edge");
+  act(()=>speech.onError(new Error("Edge Neural did not start within 25 seconds. Speech stopped; no other speech engine was attempted.")));
+  act(()=>jest.advanceTimersByTime(4000));expect(fake.instances).toHaveLength(1);expect(browserSpeak).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:/MISSION LOG/}));expect(screen.getByText("Fixture answer preserved")).toBeInTheDocument();
  }finally{stream.mockRestore();fake.restore();}
 });

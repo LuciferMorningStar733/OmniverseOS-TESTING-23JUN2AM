@@ -1,7 +1,6 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { speakCortex, preprocessForTTS } from "../../../lib/cortexTTSManager";
 import { streamSpeak, isStreamTTSAvailable, getStreamVoiceId } from "../../../lib/streamTTS";
-import { browserSpeak, cancelSpeech as cancelBrowserSpeech, isBrowserTTSSupported } from "../../../lib/browserTTS";
 
 /**
  * Custom Hook: useVoiceSynthesis
@@ -37,7 +36,6 @@ export function useVoiceSynthesis({ onSpeechStart, onSpeechEnd, onError }) {
       } catch {}
       cancelSpeechRef.current = null;
     }
-    cancelBrowserSpeech();
 
     if (mountedRef.current) {
       setIsSpeaking(false);

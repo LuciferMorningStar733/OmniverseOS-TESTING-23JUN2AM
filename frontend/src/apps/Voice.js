@@ -3,8 +3,6 @@ import { aiApi, getAuthToken, memoryBoardApi } from "../lib/api";
 import { operationId } from "../lib/taskBoardEvidence";
 import { MEMORY_CATEGORIES, validMemoryFields, memoryFields, memoryCreateReceipt, normalizeMemoryBoard } from "../lib/memoryBoardEvidence";
 import {
-  browserSpeak,
-  cancelSpeech,
   getAvailableVoices,
   loadVoices,
   getPreferredVoiceName,
@@ -12,7 +10,6 @@ import {
   getBestVoice,
 } from "../lib/browserTTS";
 import {
-  streamSpeak,
   isStreamTTSAvailable,
   STREAM_VOICES,
   DEFAULT_STREAM_VOICE,
@@ -830,7 +827,6 @@ function VoiceSession({scope}) {
     }
     bargeInActiveRef.current=false;
     cancelSpeechRef.current?.();cancelSpeechRef.current=null;
-    cancelSpeech();
     cancelAnimationFrame(animFrameRef.current);animFrameRef.current=null;
     transcriptRef.current="";conversationRef.current=[];
   },[]);
@@ -936,10 +932,10 @@ function VoiceSession({scope}) {
       const r=ref.current;ref.current=null;
       if(r){r.onend=null;r.onerror=null;r.onresult=null;try{r.abort();}catch{try{r.stop();}catch{}}}
     }
-    cancelSpeechRef.current?.();cancelSpeechRef.current=null;cancelSpeech();
+    cancelSpeechRef.current?.();cancelSpeechRef.current=null;
     transcriptRef.current="";
     setTranscript("");setInterimText("");setPhase("idle");
-    setDetectedEmotion("neutral");setIsLivePreviewing(false);
+    setDetectedEmotion("neutral");setIsLivePreviewing(false);setPreviewingVoice(null);
   },[setPhase, closeMemoryContext]);
 
   const resetConversation = useCallback((silent = false) => {
@@ -1033,9 +1029,10 @@ function VoiceSession({scope}) {
     clearTimeout(previewTimerRef.current);
     previewTimerRef.current = setTimeout(() => {
       if(!active()||phaseRef.current!=="idle")return;
+      clearTimeout(autoListenTimerRef.current);
       cancelSpeechRef.current?.();
       cancelSpeechRef.current = null;
-      window.speechSynthesis?.cancel();
+      setPreviewingVoice(null);
 
       if(chosen.voiceEngine!==settingsRef.current.voiceEngine)return;
       const merged=chosen;
@@ -1079,10 +1076,10 @@ function VoiceSession({scope}) {
     clearTimeout(autoListenTimerRef.current);
     cancelSpeechRef.current?.();
     cancelSpeechRef.current = null;
-    cancelSpeech();
     if (mountedRef.current) {
       setPhase("idle");
       setIsLivePreviewing(false);
+      setPreviewingVoice(null);
       setDetectedEmotion("neutral");
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1117,6 +1114,7 @@ function VoiceSession({scope}) {
     };
 
     setIsLivePreviewing(false);
+    setPreviewingVoice(null);
     setVoiceError(null);
     const {cancel}=speakCortex(cleanText,{
       generationRef:speechGenerationRef,speechGeneration,
@@ -1159,13 +1157,14 @@ function VoiceSession({scope}) {
     abortRef.current?.abort();abortRef.current=null;
     clearTimeout(autoListenTimerRef.current);
     clearTimeout(silenceTimerRef.current);
+    clearTimeout(previewTimerRef.current);
     intentionalStopRef.current = false; // fresh session — any onend is unexpected until we say otherwise
 
-    if (phaseRef.current === "speaking") {
+    if (cancelSpeechRef.current) {
       speechGenerationRef.current++;
       cancelSpeechRef.current?.();
       cancelSpeechRef.current = null;
-      cancelSpeech();
+      setIsLivePreviewing(false);setPreviewingVoice(null);
     }
 
     const r = new SR();
@@ -1614,7 +1613,6 @@ function VoiceSession({scope}) {
           // Stop TTS immediately
           cancelSpeechRef.current?.();
           cancelSpeechRef.current = null;
-          cancelSpeech();
           clearTimeout(autoListenTimerRef.current);
           if (mountedRef.current) {
             setPhase("idle");
@@ -1745,34 +1743,31 @@ function VoiceSession({scope}) {
   };
 
   // ── Voice preview ─────────────────────────────────────────────────────────
-  const handleVoicePreview = useCallback((voiceName) => {
-    if(!active())return;
-    if (previewingVoice === voiceName) {
-      cancelSpeech();
-      setPreviewingVoice(null);
-      return;
-    }
-    cancelSpeech();
-    setPreviewingVoice(voiceName);
-
-    const allRaw = window.speechSynthesis?.getVoices() || [];
-    const voiceObj = allRaw.find((v) => v.name === voiceName) || null;
-
-    cancelSpeechRef.current?.();
-    cancelSpeechRef.current=browserSpeak("Hello, I'm Cortex. Ready to assist.", {
-      voice: voiceObj,
-      rate: settingsRef.current.rate || 1.0,
-      pitch: settingsRef.current.pitch || 1.0,
-      volume: settingsRef.current.volume ?? 1.0,
-      onEnd:  () => { if (mountedRef.current) setPreviewingVoice(null); },
-      onError: () => {
-        if (mountedRef.current) {
-          setPreviewingVoice(null);
-          toast.error(`Preview failed for "${voiceName}"`, { duration: 2000 });
-        }
-      },
+  const runGalleryPreview = useCallback((id, phrase, preferences) => {
+    if (!active() || phaseRef.current !== "idle" || startedRef.current) return;
+    const gen=++speechGenerationRef.current;
+    clearTimeout(previewTimerRef.current);clearTimeout(autoListenTimerRef.current);
+    cancelSpeechRef.current?.();cancelSpeechRef.current=null;
+    setIsLivePreviewing(false);
+    if (previewingVoice === id) {setPreviewingVoice(null);return;}
+    setPreviewingVoice(id);setVoiceError(null);
+    const owns=()=>active()&&speechGenerationRef.current===gen;
+    const done=()=>{if(owns()){setPreviewingVoice(null);cancelSpeechRef.current=null;}};
+    const {cancel}=speakCortex(phrase,{
+      ...preferences,generationRef:speechGenerationRef,speechGeneration:gen,
+      onEnd:done,
+      onError:err=>{if(owns()){done();setVoiceError(err.message);toast.error(err.message);}},
     });
-  }, [previewingVoice, active]);
+    if(owns())cancelSpeechRef.current=cancel;else cancel();
+  },[active,previewingVoice]);
+
+  const handleVoicePreview = useCallback((voiceName) => {
+    runGalleryPreview(voiceName,"Hello, I'm Cortex. Ready to assist.",{
+      voiceEngine:"browser",preferredVoiceName:voiceName,
+      rate:settingsRef.current.rate||1,pitch:settingsRef.current.pitch||1,
+      volume:settingsRef.current.volume??1,
+    });
+  },[runGalleryPreview]);
 
   // ── Replay last response ──────────────────────────────────────────────────
   const replayLast = useCallback(() => {
@@ -2652,25 +2647,10 @@ function VoiceSession({scope}) {
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          if(!active())return;
-                          if (isPreviewing) {
-                            cancelSpeechRef.current?.();
-                            cancelSpeechRef.current = null;
-                            setPreviewingVoice(null);
-                          } else {
-                            cancelSpeechRef.current?.();
-                            cancelSpeechRef.current = null;
-                            setPreviewingVoice(v.id);
-                            const phrase = `Hi, I'm ${v.label}. Cortex is online and ready.`;
-                            const cancel = streamSpeak(phrase, {
-                              voiceId:v.id, rate:settings.rate||1.0,
-                              volume: settings.volume ?? 1.0,
-                              onStart: () => {},
-                              onEnd:   () => { if (mountedRef.current) setPreviewingVoice(null); },
-                              onError: () => { if (mountedRef.current) {setPreviewingVoice(null);toast.error("StreamElements preview unavailable. No fallback attempted.");} },
-                            });
-                            cancelSpeechRef.current = cancel;
-                          }
+                          runGalleryPreview(v.id,`Hi, I'm ${v.label}. Cortex is online and ready.`,{
+                            voiceEngine:"stream",streamVoiceId:v.id,rate:settings.rate||1,
+                            volume:settings.volume??1,
+                          });
                         }}
                         style={{
                           display: "flex", alignItems: "center", gap: 5,

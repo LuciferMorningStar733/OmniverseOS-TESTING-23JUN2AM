@@ -140,39 +140,62 @@ export function splitIntoSpeechChunks(text, maxChunkLen = 200) {
 // Never logs API keys, authorization headers, or user speech content.
 // ── Main entry point ────────────────────────────────────────────────────────
 const labels={kokoro:"Kokoro",edge:"Edge Neural",fish:"Fish Audio",stream:"StreamElements",browser:"Browser speech"};
+// Only the time until actual playback starts is bounded here. A long
+// utterance that has started must not be clipped by a fixed total timer.
+export const SPEECH_START_TIMEOUT_MS=Object.freeze({
+  kokoro:40000,edge:25000,fish:22000,stream:30000,browser:15000,
+});
 export function speakCortex(rawText,{
   generationRef,speechGeneration,onStart,onEnd,onError,onProviderUsed,
   volume=1,voiceEngine="kokoro",streamVoiceId=null,preferredVoiceName=null,rate=1,pitch=1,allowFish=false,
+  startupTimeoutMs,
 }={}){
   const text=preprocessForTTS(rawText);
   const ctrl=new AbortController();
-  let cancelled=false,terminal=false,started=false,cancelActive=null;
-  const current=()=>!cancelled&&!terminal&&(!generationRef||generationRef.current===speechGeneration);
-  const cancel=()=>{
-    if(cancelled)return;
-    cancelled=true;ctrl.abort();
-    try{cancelActive?.();}catch{}
-    cancelActive=null;
+  let outcome=null,started=false,cancelActive=null,startupTimer=null;
+  const current=()=>!outcome&&(!generationRef||generationRef.current===speechGeneration);
+  const clearStartup=()=>{if(startupTimer!==null){clearTimeout(startupTimer);startupTimer=null;}};
+  const retire=()=>{
+    clearStartup();
+    const handle=cancelActive;cancelActive=null;
+    ctrl.abort();
+    try{handle?.();}catch{}
   };
+  const cancel=()=>{
+    if(outcome)return;
+    outcome="cancel";retire();
+  };
+  const label=labels[voiceEngine]||"Selected speech engine";
   const fail=(message)=>{
-    if(!current())return;
-    terminal=true;
-    onError?.(new Error(message||`${labels[voiceEngine]||"Selected speech engine"} unavailable. No other speech engine was attempted.`));
+    if(outcome)return;
+    if(!current()){cancel();return;}
+    outcome="error";retire();
+    onError?.(new Error(message||`${label} unavailable. No other speech engine was attempted.`));
   };
   const end=()=>{
-    if(!current())return;
-    terminal=true;onEnd?.();
+    if(outcome)return;
+    if(!current()){cancel();return;}
+    if(text&&!started){fail(`${label} ended before playback began. No other speech engine was attempted.`);return;}
+    outcome="end";clearStartup();cancelActive=null;onEnd?.();
   };
   const start=()=>{
-    if(!current()||started)return;
-    started=true;onProviderUsed?.(voiceEngine);
+    if(outcome||started)return;
+    if(!current()){cancel();return;}
+    started=true;clearStartup();onProviderUsed?.(voiceEngine);
     if(current())onStart?.();
+    else cancel();
   };
-  // Callbacks may run synchronously; retirement must still cancel the
-  // adapter's handle returned after a callback, not a newer generation.
+  // Callbacks may run synchronously. Failed or cancelled dispatches must
+  // retire a handle returned after a callback, without cancelling later speech.
   const common={volume,signal:ctrl.signal,onStart:start,onEnd:end,onError:()=>fail()};
   if(!current())return {cancel};
   if(!text){queueMicrotask(end);return {cancel};}
+  const deadline=Number.isFinite(startupTimeoutMs)&&startupTimeoutMs>=1000&&startupTimeoutMs<=60000
+    ?startupTimeoutMs:(SPEECH_START_TIMEOUT_MS[voiceEngine]||30000);
+  startupTimer=setTimeout(()=>{
+    startupTimer=null;
+    if(!started)fail(`${label} did not start within ${Math.ceil(deadline/1000)} seconds. Speech stopped; no other speech engine was attempted.`);
+  },deadline);
   try{
     let handle;
     switch(voiceEngine){
@@ -190,8 +213,8 @@ export function speakCortex(rawText,{
       default:fail("Unknown speech engine. Choose an available engine in Voice settings.");
     }
     if(typeof handle==="function"){
-      if(!current()){try{handle();}catch{}}
-      else cancelActive=handle;
+      if(outcome==="error"||outcome==="cancel"){try{handle();}catch{}}
+      else if(!outcome){cancelActive=handle;if(!current())cancel();}
     }
   }catch{fail();}
   return {cancel};
