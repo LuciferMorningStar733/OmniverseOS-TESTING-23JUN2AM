@@ -90,11 +90,12 @@ function Segmented({ options, value, onChange }) {
 }
 
 const PROVIDER_OPTIONS = [
-  { value: "auto",       label: "Auto",        desc: "Tries Gemini first, falls back automatically" },
-  { value: "gemini",     label: "Gemini",       desc: "Google Gemini Flash 2.5" },
-  { value: "groq",       label: "Groq",         desc: "Llama 3.3 70B via Groq" },
-  { value: "cerebras",   label: "Cerebras",     desc: "Llama 3.3 70B via Cerebras" },
-  { value: "openrouter", label: "OpenRouter",   desc: "Llama 3.3 70B via OpenRouter" },
+  { value: "auto",       label: "Auto",        desc: "Use configured routing and fallback policy" },
+  { value: "gemini",     label: "Gemini",       desc: "Prefer configured Gemini routing" },
+  { value: "deepseek",   label: "DeepSeek",     desc: "Prefer configured DeepSeek routing" },
+  { value: "groq",       label: "Groq",         desc: "Prefer configured Groq routing" },
+  { value: "cerebras",   label: "Cerebras",     desc: "Prefer configured Cerebras routing" },
+  { value: "openrouter", label: "OpenRouter",   desc: "Prefer configured OpenRouter routing" },
 ];
 
 /* ── Main Settings component ───────────────────────────────────────────────── */
@@ -120,7 +121,7 @@ const VOLUME_OPTIONS = [
 ];
 
 export default function Settings() {
-  const { user, logout } = useOS();
+  const { user, logout, openApp } = useOS();
   const { prefs, setPref } = useMobilePrefs();
   const { isMobile } = useBreakpoint();
   const [preferredProvider, setPreferredProviderState] = useState(getPreferredProvider);
@@ -158,7 +159,7 @@ export default function Settings() {
           <div className="font-heading text-base sm:text-lg font-bold truncate">{user?.name}</div>
           <div className="text-sm text-slate-400 truncate">{user?.email}</div>
           <div className="mono-label opacity-60 mt-1">
-            Joined {new Date(user?.created_at).toLocaleDateString()}
+            {user?.created_at && Number.isFinite(Date.parse(user.created_at)) ? "Joined "+new Date(user.created_at).toLocaleDateString() : "Join date unavailable"}
           </div>
         </div>
       </div>
@@ -344,7 +345,7 @@ export default function Settings() {
         <div className="mono-label">// Cortex</div>
         <h3 className="font-heading text-base font-bold mb-1">Preferred AI Provider</h3>
         <p className="text-xs text-slate-500 mb-4">
-          Auto uses Gemini first and falls back automatically if it's unavailable.
+          Browser-local routing preference, not a connected-provider or active-model guarantee. The server may use another configured route. Check System Health for configuration evidence.
         </p>
         <div className="space-y-2">
           {PROVIDER_OPTIONS.map((opt) => {
@@ -516,15 +517,16 @@ export default function Settings() {
         <div className="mono-label">// System</div>
         {[
           ["Theme",    "Cyberpunk Dark"],
-          ["AI Model", "Gemini 2.5 Flash"],
-          ["Storage",  "MongoDB"],
-          ["Build",    "OmniverseOS v1.0.0"],
+          ["AI routing", "Preference only"],
+          ["Storage",  "See System Health"],
+          ["Build",    "See System Health"],
         ].map(([k, v]) => (
           <div key={k} className="flex justify-between text-sm py-1">
             <span className="text-slate-400">{k}</span>
             <span className="font-mono text-[#00F0FF] truncate ml-4 text-right">{v}</span>
           </div>
         ))}
+        <button className="neon-btn w-full justify-center" onClick={()=>openApp?.("systemhealth")}>Open System Health</button>
       </div>
 
       {/* Demo / Debug */}
@@ -580,7 +582,7 @@ export default function Settings() {
         <div className="mono-label">// Data & Privacy</div>
         <h3 className="font-heading text-base font-bold mb-1">Export Your Data</h3>
         <p className="text-xs text-slate-500 mb-5">
-          Download all your OmniverseOS data — notes, tasks, calendar, memories, and more. Fully portable, no lock-in.
+          Prepare a bounded snapshot of selected workspace sources. This is not a full account backup.
         </p>
         <ExportManager />
       </div>
