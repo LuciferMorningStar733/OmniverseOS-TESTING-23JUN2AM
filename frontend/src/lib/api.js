@@ -556,6 +556,14 @@ export const crud = (resource) => ({
   remove: (id) => api.delete(`/${resource}/${id}`).then((r) => r.data),
 });
 
+export const memoryBoardApi = {
+  list: (scope,signal) => api.get("/memories/board",{expectedAuthScope:scope,signal}).then(r=>r.data),
+  legacyList: (scope,signal) => api.get("/memories",{expectedAuthScope:scope,signal}).then(r=>r.data),
+  create: (data,scope,signal) => api.post("/memories/board",data,{expectedAuthScope:scope,signal}).then(r=>r.data),
+  patch: (id,data,scope,signal) => api.patch(`/memories/${encodeURIComponent(id)}/board`,data,{expectedAuthScope:scope,signal}).then(r=>r.data),
+  remove: (id,data,scope,signal) => api.delete(`/memories/${encodeURIComponent(id)}/board`,{data,expectedAuthScope:scope,signal}).then(r=>r.data),
+  timeline: (scope,signal) => api.get("/memories/board/timeline",{expectedAuthScope:scope,signal}).then(r=>r.data),
+};
 export const clipboardBoardApi = {
   list: (scope,signal) => api.get("/clipboard/board",{expectedAuthScope:scope,signal}).then(r=>r.data),
   create: (data,scope,signal) => api.post("/clipboard/board",data,{expectedAuthScope:scope,signal}).then(r=>r.data),

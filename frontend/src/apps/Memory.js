@@ -1,6 +1,8 @@
-import React, { useEffect, useState, useCallback, useRef } from "react";
-import { api } from "../lib/api";
-import { toast } from "sonner";
+import React, { useEffect, useState, useRef } from "react";
+import {getAuthToken,memoryBoardApi} from "../lib/api";
+import {useScopedWorkspaceRead} from "../lib/useScopedWorkspaceRead";
+import {operationId} from "../lib/taskBoardEvidence";
+import {memoryFields,validMemoryFields,normalizeMemoryBoard,normalizeLegacyMemoryBoard,memoryCreateReceipt,memoryPatchReceipt,changeSet,memoryStats,normalizeMemoryTimeline} from "../lib/memoryBoardEvidence";
 
 const CATEGORIES = ["All", "Personal", "Preferences", "Devices", "Vehicles", "Projects", "Work", "Contacts", "Locations", "Other"];
 const CATEGORY_ICONS = {
@@ -30,14 +32,17 @@ function importanceColor(score) {
   return "rgba(255,255,255,0.35)";
 }
 
-const memApi = {
-  list: () => api.get("/memories").then(r => r.data),
-  create: (data) => api.post("/memories", data).then(r => r.data),
-  update: (id, data) => api.put(`/memories/${id}`, data).then(r => r.data),
-  remove: (id) => api.delete(`/memories/${id}`).then(r => r.data),
+const readMemory=async(scope,signal)=>{
+  try{return normalizeMemoryBoard(await memoryBoardApi.list(scope,signal));}
+  catch(error){
+    if(![404,405].includes(error?.response?.status)||signal?.aborted||scope!==getAuthToken())throw error;
+    return normalizeLegacyMemoryBoard(await memoryBoardApi.legacyList(scope,signal));
+  }
 };
+const readTimeline=async(scope,signal)=>normalizeMemoryTimeline(await memoryBoardApi.timeline(scope,signal));
+const dateText=d=>d===null?"Unknown":new Date(d).toLocaleDateString();
 
-function MemoryCard({ mem, onEdit, onDelete, onTogglePin, onToggleNeverForget }) {
+function MemoryCard({ mem, onEdit, onDelete, onTogglePin, onToggleNeverForget, disabled }) {
   const [expanded, setExpanded] = useState(false);
   return (
     <div
@@ -70,12 +75,12 @@ function MemoryCard({ mem, onEdit, onDelete, onTogglePin, onToggleNeverForget })
             {mem.never_forget && (
               <i className="fa-solid fa-infinity" style={{ fontSize: 9, color: "#FF003C" }} />
             )}
-            <span style={{
-              fontSize: 12, fontWeight: 600, color: "#E2E8F0",
+            <button type="button" aria-expanded={expanded} onClick={e=>{e.stopPropagation();setExpanded(v=>!v);}} style={{
+              fontSize: 12, fontWeight: 600, color: "#E2E8F0",background:"transparent",border:0,textAlign:"left",
               fontFamily: "'Inter', sans-serif", wordBreak: "break-word",
             }}>
               {mem.title || mem.content.slice(0, 60)}
-            </span>
+            </button>
           </div>
           {expanded && (
             <div style={{
@@ -105,27 +110,30 @@ function MemoryCard({ mem, onEdit, onDelete, onTogglePin, onToggleNeverForget })
               {importanceLabel(mem.importance_score)}
             </span>
             <span style={{ fontSize: 9, color: "rgba(255,255,255,0.25)", fontFamily: "monospace" }}>
-              {new Date(mem.created_at).toLocaleDateString()}
+              Created {dateText(mem.created_at)}
             </span>
+            <span style={{fontSize:9,color:"rgba(255,255,255,0.35)"}}>Updated {dateText(mem.updated_at)}</span>
+            <span style={{fontSize:9,color:"rgba(255,255,255,0.35)"}}>Last retrieved {mem.use_count===0?"Not yet":dateText(mem.last_used)}</span>
+            <span style={{fontSize:9,color:"rgba(255,255,255,0.4)"}}>{mem.indexing==="keyword_only"?"Keyword matching":"Legacy indexing unverified"}</span>
           </div>
         </div>
 
         {/* Action buttons */}
         <div style={{ display: "flex", gap: 5, flexShrink: 0 }} onClick={e => e.stopPropagation()}>
-          <ActionBtn icon="fa-thumbtack" active={mem.pinned} activeColor="#00F0FF" title="Pin" onClick={() => onTogglePin(mem)} />
-          <ActionBtn icon="fa-infinity" active={mem.never_forget} activeColor="#FF003C" title="Never forget" onClick={() => onToggleNeverForget(mem)} />
-          <ActionBtn icon="fa-pen" title="Edit" onClick={() => onEdit(mem)} />
-          <ActionBtn icon="fa-trash" title="Delete" onClick={() => onDelete(mem.id)} danger />
+          <ActionBtn icon="fa-thumbtack" active={mem.pinned} activeColor="#00F0FF" title="Pin" disabled={disabled} onClick={() => onTogglePin(mem)} />
+          <ActionBtn icon="fa-infinity" active={mem.never_forget} activeColor="#FF003C" title="Never forget" disabled={disabled} onClick={() => onToggleNeverForget(mem)} />
+          <ActionBtn icon="fa-pen" title="Edit" disabled={disabled} onClick={() => onEdit(mem)} />
+          <ActionBtn icon="fa-trash" title="Delete" disabled={disabled} onClick={() => onDelete(mem)} danger />
         </div>
       </div>
     </div>
   );
 }
 
-function ActionBtn({ icon, active, activeColor, title, onClick, danger }) {
+function ActionBtn({ icon, active, activeColor, title, onClick, danger, disabled }) {
   return (
     <button
-      title={title}
+      title={title} aria-label={title} disabled={disabled} aria-pressed={typeof active==="boolean"?active:undefined}
       onClick={onClick}
       style={{
         width: 26, height: 26, borderRadius: 6, border: "none",
@@ -148,8 +156,8 @@ function ActionBtn({ icon, active, activeColor, title, onClick, danger }) {
   );
 }
 
-function EditModal({ mem, onSave, onClose }) {
-  const [form, setForm] = useState({
+function EditModal({ mem, onSave, onClose, busy, message, initial }) {
+  const [form, setForm] = useState(initial||{
     title: mem?.title || "",
     content: mem?.content || "",
     category: mem?.category || "Other",
@@ -164,8 +172,8 @@ function EditModal({ mem, onSave, onClose }) {
     <div style={{
       position: "fixed", inset: 0, zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center",
       background: "rgba(0,0,0,0.7)", backdropFilter: "blur(8px)",
-    }} onClick={onClose}>
-      <div
+    }} onClick={busy?undefined:onClose}>
+      <div role="dialog" aria-label={mem?"Edit Memory":"New Memory"} aria-modal="true"
         onClick={e => e.stopPropagation()}
         style={{
           width: "min(480px, 95vw)", background: "rgba(8,10,18,0.98)",
@@ -181,7 +189,7 @@ function EditModal({ mem, onSave, onClose }) {
           <div>
             <label style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", fontFamily: "monospace" }}>TITLE</label>
             <input
-              value={form.title}
+              aria-label="Memory title" maxLength={500} disabled={busy} value={form.title}
               onChange={e => set("title", e.target.value)}
               placeholder="Short label..."
               className="input-cyber"
@@ -191,7 +199,7 @@ function EditModal({ mem, onSave, onClose }) {
           <div>
             <label style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", fontFamily: "monospace" }}>CONTENT *</label>
             <textarea
-              value={form.content}
+              aria-label="Memory content" maxLength={4000} disabled={busy} value={form.content}
               onChange={e => set("content", e.target.value)}
               placeholder="The memorable fact..."
               rows={3}
@@ -203,7 +211,7 @@ function EditModal({ mem, onSave, onClose }) {
             <div style={{ flex: 1 }}>
               <label style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", fontFamily: "monospace" }}>CATEGORY</label>
               <select
-                value={form.category}
+                aria-label="Memory category" disabled={busy} value={form.category}
                 onChange={e => set("category", e.target.value)}
                 className="input-cyber"
                 style={{ width: "100%", marginTop: 4 }}
@@ -218,7 +226,7 @@ function EditModal({ mem, onSave, onClose }) {
                 IMPORTANCE: {importanceLabel(form.importance_score)}
               </label>
               <input
-                type="range" min={0} max={1} step={0.05}
+                aria-label="Memory importance" disabled={busy} type="range" min={0} max={1} step={0.05}
                 value={form.importance_score}
                 onChange={e => set("importance_score", parseFloat(e.target.value))}
                 style={{ width: "100%", marginTop: 10, accentColor: importanceColor(form.importance_score) }}
@@ -227,23 +235,25 @@ function EditModal({ mem, onSave, onClose }) {
           </div>
           <div style={{ display: "flex", gap: 16 }}>
             <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 12, color: "rgba(255,255,255,0.6)" }}>
-              <input type="checkbox" checked={form.pinned} onChange={e => set("pinned", e.target.checked)} style={{ accentColor: "#00F0FF" }} />
+              <input type="checkbox" disabled={busy} checked={form.pinned} onChange={e => set("pinned", e.target.checked)} style={{ accentColor: "#00F0FF" }} />
               <i className="fa-solid fa-thumbtack" style={{ color: "#00F0FF", fontSize: 10 }} /> Pin
             </label>
             <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 12, color: "rgba(255,255,255,0.6)" }}>
-              <input type="checkbox" checked={form.never_forget} onChange={e => set("never_forget", e.target.checked)} style={{ accentColor: "#FF003C" }} />
+              <input type="checkbox" disabled={busy} checked={form.never_forget} onChange={e => set("never_forget", e.target.checked)} style={{ accentColor: "#FF003C" }} />
               <i className="fa-solid fa-infinity" style={{ color: "#FF003C", fontSize: 10 }} /> Never Forget
             </label>
           </div>
+          <p className="text-xs text-slate-400">Manual content saves use keyword matching without external embedding. Changing title, content or category replaces any older embedding with keyword matching. Cortex may include retrieved memories in later AI requests; do not store credentials. Pin and Never Forget are preferences, not guarantees.</p>
+          {message&&<p role="alert" className="text-xs text-amber-300">{message}</p>}
           <div style={{ display: "flex", gap: 10, marginTop: 4 }}>
             <button
-              onClick={() => { if (form.content.trim()) onSave(form); }}
+              disabled={busy||!validMemoryFields(form)} onClick={() => { if (validMemoryFields(form)) onSave(form); }}
               className="neon-btn primary"
               style={{ flex: 1 }}
             >
               <i className="fa-solid fa-floppy-disk mr-2" /> Save
             </button>
-            <button onClick={onClose} className="neon-btn" style={{ flex: 1 }}>Cancel</button>
+            <button disabled={busy} onClick={onClose} className="neon-btn" style={{ flex: 1 }}>Cancel</button>
           </div>
         </div>
       </div>
@@ -289,7 +299,7 @@ function TimelineHeatmap({ data }) {
 
   if (!data) return (
     <div style={{ textAlign: "center", color: "rgba(255,255,255,0.3)", paddingTop: 30, fontSize: 13 }}>
-      No timeline data yet. Chat with Cortex to build activity history.
+      Timeline unavailable or incomplete. Refresh to retry.
     </div>
   );
 
@@ -298,7 +308,7 @@ function TimelineHeatmap({ data }) {
   // Build 52-week grid (weeks = columns, days = rows Sun-Sat)
   // Pad start so first day aligns to correct weekday
   const firstDay = days.length > 0 ? new Date(days[0].date + "T12:00:00Z") : new Date();
-  const startDow = firstDay.getDay(); // 0=Sun
+  const startDow = firstDay.getUTCDay(); // 0=Sun
 
   // Build columns of 7 days each
   const paddedDays = [];
@@ -316,8 +326,8 @@ function TimelineHeatmap({ data }) {
     const firstReal = weeks[w].find(d => d !== null);
     if (firstReal) {
       const d = new Date(firstReal.date + "T12:00:00Z");
-      if (d.getDate() <= 7) {
-        monthLabels.push({ w, label: MONTH_LABELS[d.getMonth()] });
+      if (d.getUTCDate() <= 7) {
+        monthLabels.push({ w, label: MONTH_LABELS[d.getUTCMonth()] });
       }
     }
   }
@@ -380,7 +390,7 @@ function TimelineHeatmap({ data }) {
                 const bgColor = heatColor(cell.count, max_count);
                 const bdColor = heatBorder(cell.count, max_count);
                 const dateLabel = new Date(cell.date + "T12:00:00Z").toLocaleDateString(undefined, {
-                  month: "short", day: "numeric", year: "numeric",
+                  month: "short", day: "numeric", year: "numeric", timeZone:"UTC",
                 });
                 return (
                   <div
@@ -455,22 +465,11 @@ function TimelineHeatmap({ data }) {
 }
 
 
-function StrengthGraph({ onClose }) {
-  const [stats, setStats] = React.useState(null);
-  const [loading, setLoading] = React.useState(true);
-  const [view, setView] = React.useState("top"); // "top" | "categories" | "timeline"
-  const [timeline, setTimeline] = React.useState(null);
-
-  React.useEffect(() => {
-    Promise.all([
-      api.get("/memories/stats").catch(() => ({ data: null })),
-      api.get("/memories/timeline").catch(() => ({ data: null })),
-    ]).then(([statsRes, tlRes]) => {
-      if (statsRes.data) setStats(statsRes.data);
-      if (tlRes.data) setTimeline(tlRes.data);
-      setLoading(false);
-    });
-  }, []);
+function StrengthGraph({onClose,snapshot}) {
+  const stats=memoryStats(snapshot);
+  const [view,setView]=React.useState("top");
+  const {value:timeline,status:timelineStatus,refresh:refreshTimeline}=useScopedWorkspaceRead(readTimeline);
+  const loading=view==="timeline"&&timelineStatus==="loading";
 
   const maxUses = stats?.top_by_usage?.[0]?.use_count || 1;
 
@@ -508,7 +507,7 @@ function StrengthGraph({ onClose }) {
             </div>
             {stats && (
               <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.35)", fontFamily: "monospace", marginTop: 2 }}>
-                {stats.total} memories · {stats.total_uses} total retrievals by Cortex
+                {stats.total} {stats.partial?"shown":""} memories · {stats.total_uses} {stats.partial?"known retrievals in shown records":"recorded retrievals by Cortex"}
               </div>
             )}
           </div>
@@ -552,12 +551,12 @@ function StrengthGraph({ onClose }) {
               <i className="fa-solid fa-brain fa-pulse mr-2" /> Loading memory stats...
             </div>
           ) : view === "timeline" ? (
-            <TimelineHeatmap data={timeline} />
-          ) : view === "top" ? (
+            timelineStatus==="loaded"?<><p className="text-xs text-slate-400 mb-2">364 calendar days in UTC · recorded retrievals</p><TimelineHeatmap data={timeline}/></>:<><p role="alert">Timeline unavailable or incomplete.</p><button className="neon-btn" onClick={()=>refreshTimeline(true)}>Retry timeline</button></>
+          ) : !stats ? <p role="alert">Memory statistics unavailable.</p> : view === "top" ? (
             <>
               {stats?.top_by_usage?.length === 0 ? (
                 <div style={{ textAlign: "center", color: "rgba(255,255,255,0.3)", paddingTop: 30, fontSize: 13 }}>
-                  No memory retrievals yet. Chat with Cortex to build memory strength.
+                  {stats.partial?"No known retrievals in shown records; snapshot incomplete.":"No recorded memory retrievals yet."}
                 </div>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -627,12 +626,12 @@ function StrengthGraph({ onClose }) {
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {catEntries.length === 0 ? (
                 <div style={{ textAlign: "center", color: "rgba(255,255,255,0.3)", paddingTop: 30, fontSize: 13 }}>
-                  No memories yet.
+                  {stats.partial?"No shown records; snapshot incomplete.":"No memories yet."}
                 </div>
               ) : catEntries.map(([cat, d]) => {
                 const color = CATEGORY_COLORS[cat] || "#00F0FF";
-                const pct = Math.max(4, (d.uses / maxCatUses) * 100);
-                const memPct = Math.max(4, (d.count / (stats?.total || 1)) * 100);
+                const pct = (d.uses / maxCatUses) * 100;
+                const memPct = (d.count / (stats?.total || 1)) * 100;
                 return (
                   <div key={cat} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
@@ -642,7 +641,7 @@ function StrengthGraph({ onClose }) {
                       </div>
                       <div style={{ display: "flex", gap: 14, fontSize: 10.5, fontFamily: "monospace" }}>
                         <span style={{ color: "rgba(255,255,255,0.4)" }}>{d.count} memories</span>
-                        <span style={{ color }}>{d.uses}× used</span>
+                        <span style={{ color }}>{d.uses}× recorded{d.unknown?" (unknown counts exist)":""}</span>
                       </div>
                     </div>
                     {/* Dual bars: memory count + usage */}
@@ -676,77 +675,80 @@ function StrengthGraph({ onClose }) {
           padding: "10px 20px", borderTop: "1px solid rgba(255,255,255,0.06)",
           fontSize: 9.5, color: "rgba(255,255,255,0.22)", fontFamily: "monospace", flexShrink: 0,
         }}>
-          Strength = how often Cortex retrieved this memory to answer your questions
+          Strength = recorded Cortex retrievals, not relevance or proof of use in an answer.
         </div>
       </div>
     </div>
   );
 }
-export default function Memory() {
-  const [memories, setMemories] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [activeCategory, setActiveCategory] = useState("All");
-  const [search, setSearch] = useState("");
-  const [editTarget, setEditTarget] = useState(null);
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [showStrength, setShowStrength] = useState(false);
-
-  const load = useCallback(() => {
-    memApi.list().then(data => {
-      setMemories(data);
-      setLoading(false);
-    }).catch(() => setLoading(false));
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
-
-  const filtered = memories.filter(m => {
-    const matchCat = activeCategory === "All" || m.category === activeCategory;
-    const q = search.toLowerCase();
-    const matchSearch = !q || m.content?.toLowerCase().includes(q) || m.title?.toLowerCase().includes(q);
-    return matchCat && matchSearch;
-  });
-
-  const handleSave = async (form) => {
-    try {
-      if (editTarget && editTarget.id) {
-        await memApi.update(editTarget.id, form);
-        toast.success("Memory updated");
-      } else {
-        await memApi.create(form);
-        toast.success("Memory stored");
-      }
-      setEditTarget(null);
-      setShowAddModal(false);
-      load();
-    } catch {
-      toast.error("Failed to save memory");
+const identityStorageEvent=e=>e?.type==="storage"&&(e.key===null||(e.key==="omniverse_token"&&e.oldValue!==e.newValue));
+export default function Memory(){
+  // An A→B→A cross-tab transition can arrive after the token returned.
+  // A fresh mounted workspace cannot retain old drafts or graph state.
+  const [revision,setRevision]=useState(0);
+  useEffect(()=>{const changed=e=>{if(identityStorageEvent(e))setRevision(n=>n+1);};window.addEventListener("storage",changed);return()=>window.removeEventListener("storage",changed);},[]);
+  return <MemorySession key={revision}/>;
+}
+function MemorySession(){
+  const state=useScopedWorkspaceRead(readMemory);
+  return <MemoryWorkspace key={state.scopeVersion} state={state}/>;
+}
+function MemoryWorkspace({state}){
+  const {scope,value,status,refresh}=state;
+  const memories=value?.items||[],loading=status==="loading",unavailable=status==="unavailable";
+  const incomplete=!!value&&(value.hasMore||value.invalid>0);
+  const [activeCategory,setActiveCategory]=useState("All"),[search,setSearch]=useState("");
+  const [editTarget,setEditTarget]=useState(null),[showAddModal,setShowAddModal]=useState(false),[showStrength,setShowStrength]=useState(false);
+  const [confirm,setConfirm]=useState(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[notice,setNotice]=useState("");
+  const active=useRef(null),attempt=useRef(null),alive=useRef(true);
+  useEffect(()=>{
+    alive.current=true;
+    const invalidate=e=>{if(identityStorageEvent(e)||getAuthToken()!==scope){active.current?.abort();active.current=null;attempt.current=null;}};
+    window.addEventListener("omniverse:auth-changed",invalidate);window.addEventListener("storage",invalidate);
+    return()=>{alive.current=false;active.current?.abort();active.current=null;window.removeEventListener("omniverse:auth-changed",invalidate);window.removeEventListener("storage",invalidate);};
+  },[scope]);
+  useEffect(()=>setConfirm(null),[value]);
+  const blocked=busy||status!=="loaded"||!scope||!value||value.legacy;
+  const filtered=memories.filter(m=>(activeCategory==="All"||m.category===activeCategory)&&
+    (!search||m.content.toLowerCase().includes(search.toLowerCase())||m.title.toLowerCase().includes(search.toLowerCase())));
+  const current=ctrl=>alive.current&&active.current===ctrl&&!ctrl.signal.aborted&&scope===getAuthToken();
+  async function mutate(work,verify,done){
+    if(blocked||active.current||scope!==getAuthToken())return;
+    const ctrl=new AbortController();active.current=ctrl;setBusy(true);setMessage("");setNotice("");
+    try{
+      const receipt=await work(ctrl.signal);
+      if(!current(ctrl))return;
+      if(!verify(receipt))throw Error("Unconfirmed receipt");
+      done?.();setNotice("Memory change confirmed");
+      await refresh(true);
+    }catch{if(current(ctrl)){setMessage("Change not confirmed. Refresh and check the record before retrying.");await refresh(true);}}
+    finally{if(active.current===ctrl){active.current=null;if(alive.current&&scope===getAuthToken())setBusy(false);}}
+  }
+  const closeEditor=()=>{if(busy)return;setShowAddModal(false);setEditTarget(null);};
+  const handleSave=form=>{
+    if(blocked||active.current||!validMemoryFields(form))return;
+    if(editTarget){
+      const payload=changeSet(editTarget,form);
+      if(!Object.keys(payload.changes).length){closeEditor();return;}
+      return mutate(signal=>memoryBoardApi.patch(editTarget.id,payload,scope,signal),
+        r=>memoryPatchReceipt(r,editTarget.id,payload.changes),()=>{setEditTarget(null);setShowAddModal(false);});
     }
+    const fields=memoryFields(form),signature=JSON.stringify(fields);
+    if(attempt.current&&attempt.current.signature!==signature){setMessage("An earlier save is unconfirmed. Check Memory and retry the original details first.");return;}
+    try{if(!attempt.current)attempt.current={signature,fields,id:operationId()};}
+    catch{setMessage("Secure memory operation identity unavailable; no request sent.");return;}
+    const payload={...fields,operation_id:attempt.current.id};
+    return mutate(signal=>memoryBoardApi.create(payload,scope,signal),r=>memoryCreateReceipt(r,fields,payload.operation_id),()=>{attempt.current=null;setShowAddModal(false);});
   };
-
-  const handleDelete = async (id) => {
-    try {
-      await memApi.remove(id);
-      toast.success("Memory forgotten");
-      setMemories(ms => ms.filter(m => m.id !== id));
-    } catch {
-      toast.error("Failed to delete");
-    }
+  const toggle=(mem,field)=>{
+    const changes={[field]:!mem[field]},expected={[field]:mem[field]};
+    return mutate(signal=>memoryBoardApi.patch(mem.id,{expected,changes},scope,signal),r=>memoryPatchReceipt(r,mem.id,changes));
   };
-
-  const handleTogglePin = async (mem) => {
-    try {
-      const updated = await memApi.update(mem.id, { ...mem, pinned: !mem.pinned });
-      setMemories(ms => ms.map(m => m.id === mem.id ? updated : m));
-    } catch { toast.error("Failed to update"); }
-  };
-
-  const handleToggleNeverForget = async (mem) => {
-    try {
-      const updated = await memApi.update(mem.id, { ...mem, never_forget: !mem.never_forget });
-      setMemories(ms => ms.map(m => m.id === mem.id ? updated : m));
-      toast.success(updated.never_forget ? "Marked as Never Forget" : "Removed Never Forget");
-    } catch { toast.error("Failed to update"); }
+  const handleDelete=()=>{
+    const target=confirm;
+    if(!target||blocked||!memories.some(m=>m.id===target.id))return;
+    return mutate(signal=>memoryBoardApi.remove(target.id,{expected:memoryFields(target)},scope,signal),
+      r=>r?.ok===true&&r.id===target.id,()=>setConfirm(null));
   };
 
   const pinnedCount = memories.filter(m => m.pinned).length;
@@ -827,7 +829,7 @@ export default function Memory() {
           </div>
           <div className="flex w-full sm:w-auto" style={{ gap: 8 }}>
             <button
-              onClick={() => setShowStrength(true)}
+              disabled={status!=="loaded"} onClick={() => setShowStrength(true)}
               className="neon-btn flex-1 sm:flex-none"
               style={{ flexShrink: 0, whiteSpace: "nowrap" }}
               title="Memory Strength"
@@ -835,14 +837,20 @@ export default function Memory() {
               <i className="fa-solid fa-chart-bar mr-1" /> Strength
             </button>
             <button
-              onClick={() => { setEditTarget(null); setShowAddModal(true); }}
+              disabled={blocked} onClick={() => { setEditTarget(null);setMessage(""); setShowAddModal(true); }}
               className="neon-btn primary flex-1 sm:flex-none"
               style={{ flexShrink: 0, whiteSpace: "nowrap" }}
             >
               <i className="fa-solid fa-plus mr-1" /> Store
             </button>
+            <button className="neon-btn" disabled={busy} aria-label="Refresh memories" onClick={()=>refresh(true)}>Refresh</button>
           </div>
         </div>
+        {notice&&<p role="status" className="text-xs text-cyan-300 px-3 py-1">{notice}</p>}
+        {message&&!showAddModal&&<p role="alert" className="text-xs text-amber-300 px-3 py-1">{message}</p>}
+        {value?.legacy&&<p role="status" className="text-xs text-amber-300 px-3 py-1">Older memory server: read-only view. Updated backend required for confirmed local saves, edits and deletion.</p>}
+        {incomplete&&<p role="status" className="text-xs text-amber-300 px-3 py-1">Partial snapshot: {value.hasMore?"showing up to 200 records. ":""}{value.invalid>0?`${value.invalid} invalid or ambiguous records omitted.`:""}</p>}
+        {attempt.current&&!showAddModal&&<div className="px-3 py-1 text-xs text-amber-300">An earlier save remains unconfirmed. Check the records before retrying. <button className="neon-btn" disabled={blocked} onClick={()=>{setEditTarget(null);setShowAddModal(true);}}>Review original save</button> <button className="neon-btn" disabled={blocked} onClick={()=>{attempt.current=null;setNotice("Retry marker cleared after review; no stored record changed.");setMessage("");}}>Clear retry after checking records</button></div>}
 
         {/* Category tabs on mobile */}
         <div className="flex sm:hidden overflow-x-auto scrollbar-none" style={{ padding: "8px 12px 9px", gap: 6, borderBottom: "1px solid rgba(255,255,255,0.06)", flexShrink: 0 }}>
@@ -869,20 +877,22 @@ export default function Memory() {
             <div style={{ textAlign: "center", color: "rgba(255,255,255,0.3)", paddingTop: 40, fontSize: 13 }}>
               <i className="fa-solid fa-brain fa-pulse mr-2" /> Loading memories...
             </div>
-          ) : filtered.length === 0 ? (
+          ) : unavailable ? <div role="alert" className="text-center p-5">Memory unavailable. Check your connection or updated backend; no records were confirmed. <button className="neon-btn" onClick={()=>refresh(true)}>Retry</button></div>
+          : filtered.length === 0 ? (
             <div style={{ textAlign: "center", color: "rgba(255,255,255,0.25)", paddingTop: 40, fontSize: 13 }}>
-              {search ? "No memories match your search." : `No memories in ${activeCategory}.`}
-              <div style={{ marginTop: 8, fontSize: 11 }}>Chat with Cortex — it will remember important things automatically.</div>
+              {incomplete?"No matching records in this partial snapshot.":search?"No memories match your search.":`No memories in ${activeCategory}.`}
+              <div style={{ marginTop: 8, fontSize: 11 }}>Store a memory explicitly to keep it in this workspace.</div>
             </div>
           ) : (
             filtered.map(mem => (
               <MemoryCard
                 key={mem.id}
                 mem={mem}
-                onEdit={m => { setEditTarget(m); setShowAddModal(true); }}
-                onDelete={handleDelete}
-                onTogglePin={handleTogglePin}
-                onToggleNeverForget={handleToggleNeverForget}
+                disabled={blocked}
+                onEdit={m=>{setEditTarget(m);setMessage("");setShowAddModal(true);}}
+                onDelete={setConfirm}
+                onTogglePin={m=>toggle(m,"pinned")}
+                onToggleNeverForget={m=>toggle(m,"never_forget")}
               />
             ))
           )}
@@ -891,15 +901,23 @@ export default function Memory() {
 
       {/* Strength Graph Modal */}
       {showStrength && (
-        <StrengthGraph onClose={() => setShowStrength(false)} />
+        <StrengthGraph snapshot={value} onClose={()=>setShowStrength(false)}/>
       )}
+
+      {confirm&&<div role="alertdialog" aria-label="Confirm memory deletion" aria-modal="true" className="fixed inset-0 z-[9999] bg-black/70 flex items-center justify-center p-4">
+        <div className="p-5 bg-[#080a12] border border-red-400/40 rounded-xl max-w-md">
+          <h3 className="font-heading font-bold">Delete this memory?</h3><p className="break-words py-2">{confirm.title||confirm.content.slice(0,60)}</p>
+          <p className="text-xs text-slate-300">This removes the stored record, including if marked Never Forget.</p>
+          <div className="flex gap-2 mt-3"><button className="neon-btn" disabled={busy} onClick={()=>setConfirm(null)}>Cancel</button><button className="neon-btn" disabled={blocked} onClick={handleDelete}>Delete memory</button></div>
+        </div>
+      </div>}
 
       {/* Edit/Add Modal */}
       {showAddModal && (
         <EditModal
-          mem={editTarget}
-          onSave={handleSave}
-          onClose={() => { setShowAddModal(false); setEditTarget(null); }}
+          mem={editTarget} initial={!editTarget?attempt.current?.fields:undefined}
+          onSave={handleSave} busy={busy} message={message}
+          onClose={closeEditor}
         />
       )}
     </div>

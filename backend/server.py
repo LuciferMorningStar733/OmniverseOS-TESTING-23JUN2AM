@@ -2048,7 +2048,7 @@ async def get_relevant_memories(req: MemoryRelevantReq, user=Depends(get_current
     if not all_mems:
         return []
 
-    q_vec = await generate_embedding_async(req.query)
+    q_vec = await generate_embedding_async(req.query) if any(m.get("embedding") and isinstance(m.get("embedding"), list) for m in all_mems) else []
     stop = {"i","a","an","the","is","it","my","me","you","do","did",
             "what","which","who","how","when","where","was","are","be",
             "have","has","can","could","would","should","will","and","or",
@@ -2058,7 +2058,8 @@ async def get_relevant_memories(req: MemoryRelevantReq, user=Depends(get_current
 
     def hybrid_vector_score(m):
         m_vec = m.get("embedding")
-        if m_vec and isinstance(m_vec, list):
+        vector_match = bool(m_vec and isinstance(m_vec, list))
+        if vector_match:
             cos_sim = cosine_similarity(q_vec, m_vec)
         else:
             text = (m.get("title","") + " " + m.get("content","") + " " + m.get("category","")).lower()
@@ -2086,7 +2087,7 @@ async def get_relevant_memories(req: MemoryRelevantReq, user=Depends(get_current
         reasons = []
         if cos_sim > 0.05:
             pct = int(round(cos_sim * 100))
-            reasons.append(f"{pct}% Vector Similarity")
+            reasons.append(f"{pct}% Vector Similarity" if vector_match else "Keyword overlap")
         if m.get("never_forget"):
             reasons.append("Never Forget flag")
         if m.get("pinned"):
@@ -2096,7 +2097,10 @@ async def get_relevant_memories(req: MemoryRelevantReq, user=Depends(get_current
 
         m["relevance_reason"] = " · ".join(reasons) if reasons else "High importance score"
         m["hybrid_score"] = round(final_score, 2)
-        m["vector_similarity"] = round(cos_sim, 3)
+        m["vector_similarity"] = round(cos_sim, 3) if vector_match else None
+        m["match_kind"] = "vector" if vector_match else "keyword_overlap"
+        if not vector_match:
+            m["keyword_overlap_score"] = round(cos_sim, 3)
         return final_score
 
     scored = sorted(all_mems, key=hybrid_vector_score, reverse=True)
@@ -2929,6 +2933,7 @@ from routers.system import router as system_router
 from routers.task_board import create_task_board_router
 from routers.calendar_board import create_calendar_board_router
 from routers.clipboard_board import create_clipboard_board_router
+from routers.memory_board import create_memory_board_router
 from routers.analytics_activity import create_analytics_activity_router
 from routers.workspace_files import create_workspace_files_router
 
@@ -2938,6 +2943,7 @@ app.include_router(system_router, prefix="/api")
 app.include_router(create_task_board_router(db, get_current_user, rate_limit, now_iso), prefix="/api")
 app.include_router(create_calendar_board_router(db, get_current_user, rate_limit, now_iso), prefix="/api")
 app.include_router(create_clipboard_board_router(db, get_current_user, rate_limit, now_iso), prefix="/api")
+app.include_router(create_memory_board_router(db, get_current_user, rate_limit, now_iso), prefix="/api")
 app.include_router(create_analytics_activity_router(db, get_current_user, rate_limit), prefix="/api")
 app.include_router(create_workspace_files_router(db, get_current_user, rate_limit), prefix="/api")
 from routers.note_patch import create_note_patch_router
