@@ -205,6 +205,11 @@ export function speakCortex(rawText,{
         return;
       }
     }
+    if(["kokoro","edge","fish"].includes(voiceEngine)&&started){
+      const reason=error?.code==="HTML_AUDIO_STALLED"?"playback did not complete":"audio playback failed";
+      fail(`${label} ${reason}. Speech is incomplete. No other speech engine was attempted.`);
+      return;
+    }
     fail();
   };
   const common={volume,signal:ctrl.signal,onStart:start,onEnd:end,onError:adapterError};

@@ -6,6 +6,7 @@
 // Returns a cancel() function. Audio plays via HTMLAudioElement (MP3 blob URL).
 
 import { API } from "./api";
+import { watchAudioCompletion } from "./audioCompletion";
 
 const EDGE_FETCH_TIMEOUT_MS = 15_000;
 const PREF_KEY = "cortex_edge_voice_id";
@@ -56,12 +57,16 @@ export function edgeSpeak(rawText, {
   let audioEl   = null;
   let objectUrl = null;
 
+  let stopCompletion = null;
   const cleanup = () => {
+    stopCompletion?.();
+    stopCompletion = null;
+    signal?.removeEventListener("abort", cancel);
     if (audioEl) {
       audioEl.onended = null;
       audioEl.onerror = null;
       try { audioEl.pause(); } catch {}
-      audioEl.src = "";
+      try { audioEl.src = ""; } catch {}
       audioEl = null;
     }
     if (objectUrl) {
@@ -75,7 +80,6 @@ export function edgeSpeak(rawText, {
   const releaseDeadline = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
-    signal?.removeEventListener("abort", cancel);
   };
   const cancel = () => {
     if (cancelled) return;
@@ -128,32 +132,29 @@ export function edgeSpeak(rawText, {
       }
 
       objectUrl = URL.createObjectURL(blob);
-      audioEl   = new Audio(objectUrl);
-      audioEl.volume = Math.max(0, Math.min(1, volume));
+      if (cancelled) { cleanup(); return; }
+      const audio = new Audio(objectUrl);
+      audioEl = audio;
+      audio.volume = Math.max(0, Math.min(1, volume));
 
-      audioEl.onended = () => {
+      const finish = (error) => {
         if (cancelled) return;
+        cancelled = true;
         cleanup();
-        onEnd?.();
+        if (error) onError?.(error);
+        else onEnd?.();
       };
+      audio.onended = () => finish();
+      audio.onerror = () => finish(new Error("Audio playback failed"));
 
-      audioEl.onerror = (e) => {
-        if (cancelled) return;
-        console.error("[EdgeTTS] Audio playback error:", e);
-        cleanup();
-        onError?.(new Error("Edge TTS audio element failed to play"));
-      };
-
-      await audioEl.play();
-      if (!cancelled) {
-        onStart?.();
-      } else {
-        cleanup();
-      }
+      await audio.play();
+      if (cancelled) return;
+      stopCompletion = watchAudioCompletion(audio, finish);
+      onStart?.();
     } catch (err) {
       if (cancelled) return;
+      cancelled = true;
       cleanup();
-      console.warn("[EdgeTTS] Synthesis failed:", err?.message || err);
       onError?.(err);
     }
   })();

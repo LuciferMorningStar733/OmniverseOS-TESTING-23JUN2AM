@@ -83,3 +83,118 @@ test("unexpected native interruption is an error, explicit owner cancel is silen
  browserSpeak("Fixture",{onError,onEnd});utterances[0].onerror({error:"interrupted"});expect(onError).toHaveBeenCalledTimes(1);expect(onEnd).not.toHaveBeenCalled();
  const stopped=browserSpeak("Fixture",{onError,onEnd});const stale=utterances[1].onerror;stopped();stale({error:"cancelled"});expect(onError).toHaveBeenCalledTimes(1);expect(onEnd).not.toHaveBeenCalled();
 });
+
+const audioEngines = ["kokoro","edge","fish"];
+async function beginHtmlSpeech(engine, duration=240, playbackRate=1) {
+  global.Audio.mockImplementation(function(){
+    this.currentTime=0;this.duration=duration;this.playbackRate=playbackRate;
+    this.play=jest.fn(()=>Promise.resolve());this.pause=jest.fn();players.push(this);
+  });
+  global.fetch.mockResolvedValue({ok:true,blob:()=>Promise.resolve({size:250})});
+  const onStart=jest.fn(),onEnd=jest.fn(),onError=jest.fn();
+  const result=speakCortex("Synthetic response",{voiceEngine:engine,allowFish:engine==="fish",onStart,onEnd,onError});
+  await tick();
+  expect(onStart).toHaveBeenCalledTimes(1);
+  return {audio:players[0],onStart,onEnd,onError,cancel:result.cancel};
+}
+
+test.each(audioEngines)("%s supports multi-minute progressing playback and ends only on ended",async engine=>{
+  const {audio,onEnd,onError,cancel}=await beginHtmlSpeech(engine,240);
+  for(let position=1;position<=240;position++){
+    audio.currentTime=position;jest.advanceTimersByTime(1000);
+  }
+  expect(onError).not.toHaveBeenCalled();expect(onEnd).not.toHaveBeenCalled();
+  const stale=audio.onended;audio.onended();stale();cancel();
+  expect(onEnd).toHaveBeenCalledTimes(1);expect(audio.pause).toHaveBeenCalledTimes(1);
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);expect(jest.getTimerCount()).toBe(0);
+});
+
+test.each(audioEngines)("%s stalled audio without end event fails once, no fallback",async engine=>{
+  const {audio,onEnd,onError,cancel}=await beginHtmlSpeech(engine);
+  audio.currentTime=6;jest.advanceTimersByTime(1000);
+  const lateEnd=audio.onended,lateError=audio.onerror;
+  jest.advanceTimersByTime(11999);expect(onError).not.toHaveBeenCalled();
+  jest.advanceTimersByTime(1);expect(onError).toHaveBeenCalledTimes(1);
+  expect(onError.mock.calls[0][0].message).toMatch(/Speech is incomplete/);
+  expect(onEnd).not.toHaveBeenCalled();expect(audio.onended).toBeNull();
+  lateEnd();lateError();cancel();
+  expect(onError).toHaveBeenCalledTimes(1);expect(onEnd).not.toHaveBeenCalled();
+  expect(global.fetch).toHaveBeenCalledTimes(1);expect(audio.pause).toHaveBeenCalledTimes(1);
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);expect(jest.getTimerCount()).toBe(0);
+});
+
+test.each(audioEngines)("%s unknown duration is not success; real progress and later metadata are supported",async engine=>{
+  const {audio,onEnd,onError}=await beginHtmlSpeech(engine,NaN);
+  for(let position=1;position<=25;position++){
+    audio.currentTime=position;jest.advanceTimersByTime(1000);
+  }
+  expect(onError).not.toHaveBeenCalled();
+  audio.duration=30;audio.playbackRate=2;
+  for(let position=27;position<=29;position+=2){
+    audio.currentTime=position;jest.advanceTimersByTime(1000);
+  }
+  audio.currentTime=30;jest.advanceTimersByTime(1000);
+  jest.advanceTimersByTime(4999);expect(onEnd).not.toHaveBeenCalled();expect(onError).not.toHaveBeenCalled();
+  jest.advanceTimersByTime(1);expect(onError).toHaveBeenCalledTimes(1);expect(onEnd).not.toHaveBeenCalled();
+});
+
+test.each(audioEngines)("%s infinite duration with no progress terminates without success",async engine=>{
+  const {onEnd,onError}=await beginHtmlSpeech(engine,Infinity);
+  jest.advanceTimersByTime(12000);expect(onError).toHaveBeenCalledTimes(1);expect(onEnd).not.toHaveBeenCalled();
+  expect(jest.getTimerCount()).toBe(0);
+});
+
+test.each([[ "kokoro",kokoroSpeak],["edge",edgeSpeak],["fish",fishSpeak]])("%s direct outer abort after start stops playback and detaches once",async (_,adapter)=>{
+  const ctrl=new AbortController(),onStart=jest.fn(),onEnd=jest.fn(),onError=jest.fn();
+  global.fetch.mockResolvedValue({ok:true,blob:()=>Promise.resolve({size:250})});
+  const cancel=adapter("Fixture",{signal:ctrl.signal,onStart,onEnd,onError});
+  await tick();expect(onStart).toHaveBeenCalledTimes(1);
+  const audio=players[0],stale=audio.onended;
+  ctrl.abort();cancel();stale();jest.advanceTimersByTime(30000);
+  expect(onEnd).not.toHaveBeenCalled();expect(onError).not.toHaveBeenCalled();
+  expect(audio.pause).toHaveBeenCalledTimes(1);expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+  expect(jest.getTimerCount()).toBe(0);
+});
+
+test.each(audioEngines)("%s playback error before pending play resolution cannot subsequently start",async engine=>{
+  let resolvePlay;global.Audio.mockImplementation(function(){
+    this.play=jest.fn(()=>new Promise(r=>{resolvePlay=r;}));this.pause=jest.fn();players.push(this);
+  });
+  global.fetch.mockResolvedValue({ok:true,blob:()=>Promise.resolve({size:250})});
+  const onStart=jest.fn(),onEnd=jest.fn(),onError=jest.fn();
+  speakCortex("Fixture",{voiceEngine:engine,allowFish:engine==="fish",onStart,onEnd,onError});await tick();
+  const stale=players[0].onerror;stale();resolvePlay();await tick();stale();
+  expect(onStart).not.toHaveBeenCalled();expect(onEnd).not.toHaveBeenCalled();expect(onError).toHaveBeenCalledTimes(1);
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);expect(jest.getTimerCount()).toBe(0);
+});
+
+test.each(audioEngines)("%s metadata changes alone cannot masquerade as progress",async engine=>{
+  const {audio,onError,onEnd}=await beginHtmlSpeech(engine,NaN);
+  for(let i=1;i<=12;i++){
+    audio.duration=i%2?Infinity:300+i;
+    jest.advanceTimersByTime(1000);
+  }
+  expect(onError).toHaveBeenCalledTimes(1);expect(onEnd).not.toHaveBeenCalled();
+});
+
+test.each(audioEngines)("%s slow playback remains active while its media clock advances",async engine=>{
+  const {audio,onEnd,onError}=await beginHtmlSpeech(engine,10,0.25);
+  for(let i=1;i<=40;i++){
+    audio.currentTime=i/4;
+    jest.advanceTimersByTime(1000);
+  }
+  expect(onError).not.toHaveBeenCalled();expect(onEnd).not.toHaveBeenCalled();
+  audio.onended();expect(onEnd).toHaveBeenCalledTimes(1);expect(jest.getTimerCount()).toBe(0);
+});
+
+test.each(audioEngines)("%s reentrant cancellation during startup clears completion watcher",async engine=>{
+  global.fetch.mockResolvedValue({ok:true,blob:()=>Promise.resolve({size:250})});
+  const onError=jest.fn(),onEnd=jest.fn();
+  let owner;
+  owner=speakCortex("Fixture",{voiceEngine:engine,allowFish:engine==="fish",
+    onStart:()=>owner.cancel(),onError,onEnd});
+  await tick();
+  jest.advanceTimersByTime(60000);expect(onError).not.toHaveBeenCalled();expect(onEnd).not.toHaveBeenCalled();
+  expect(players[0].pause).toHaveBeenCalledTimes(1);expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+  expect(jest.getTimerCount()).toBe(0);
+});

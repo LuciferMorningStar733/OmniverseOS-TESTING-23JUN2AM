@@ -11,6 +11,7 @@
 // Returns a cancel() function. Audio plays via HTMLAudioElement (WAV blob URL).
 
 import { API } from "./api";
+import { watchAudioCompletion } from "./audioCompletion";
 
 const KOKORO_FETCH_TIMEOUT_MS = 30_000; // 30s — generous for first cold-start
 const PREF_KEY = "cortex_kokoro_voice_id";
@@ -75,12 +76,16 @@ export function kokoroSpeak(rawText, {
   let audioEl    = null;
   let objectUrl  = null;
 
+  let stopCompletion = null;
   const cleanup = () => {
+    stopCompletion?.();
+    stopCompletion = null;
+    signal?.removeEventListener("abort", cancel);
     if (audioEl) {
       audioEl.onended = null;
       audioEl.onerror = null;
       try { audioEl.pause(); } catch {}
-      audioEl.src = "";
+      try { audioEl.src = ""; } catch {}
       audioEl = null;
     }
     if (objectUrl) {
@@ -94,7 +99,6 @@ export function kokoroSpeak(rawText, {
   const releaseDeadline = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
-    signal?.removeEventListener("abort", cancel);
   };
   const cancel = () => {
     if (cancelled) return;
@@ -157,33 +161,28 @@ export function kokoroSpeak(rawText, {
 
       objectUrl = URL.createObjectURL(blob);
       if (cancelled) { cleanup(); return; }
-
       const audio = new Audio(objectUrl);
-      audio.volume = Math.max(0, Math.min(1, volume));
       audioEl = audio;
+      audio.volume = Math.max(0, Math.min(1, volume));
 
-      audio.onended = () => {
+      const finish = (error) => {
+        if (cancelled) return;
+        cancelled = true;
         cleanup();
-        if (!cancelled) onEnd?.();
+        if (error) onError?.(error);
+        else onEnd?.();
       };
+      audio.onended = () => finish();
+      audio.onerror = () => finish(new Error("Audio playback failed"));
 
-      audio.onerror = () => {
-        cleanup();
-        if (!cancelled) onError?.(new Error("Kokoro audio playback failed"));
-      };
-
-      if (cancelled) { cleanup(); return; }
-
-      try {
-        await audio.play();
-        if (!cancelled) onStart?.();
-      } catch (playErr) {
-        cleanup();
-        if (!cancelled) onError?.(playErr);
-      }
-
+      await audio.play();
+      if (cancelled) return;
+      stopCompletion = watchAudioCompletion(audio, finish);
+      onStart?.();
     } catch (err) {
       if (cancelled) return;
+      cancelled = true;
+      cleanup();
       onError?.(err);
     }
   })();

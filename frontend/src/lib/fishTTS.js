@@ -8,6 +8,7 @@
 // Works on Safari/WebKit/iPadOS — no AudioContext required for playback.
 
 import { API } from "./api";
+import { watchAudioCompletion } from "./audioCompletion";
 
 const FISH_FETCH_TIMEOUT_MS = 12_000; // 12 s — includes cold-start headroom
 
@@ -34,12 +35,16 @@ export function fishSpeak(rawText, {
   let audioEl    = null;
   let objectUrl  = null;
 
+  let stopCompletion = null;
   const cleanup = () => {
+    stopCompletion?.();
+    stopCompletion = null;
+    signal?.removeEventListener("abort", cancel);
     if (audioEl) {
       audioEl.onended = null;
       audioEl.onerror = null;
       try { audioEl.pause(); } catch {}
-      audioEl.src = "";
+      try { audioEl.src = ""; } catch {}
       audioEl = null;
     }
     if (objectUrl) {
@@ -53,7 +58,6 @@ export function fishSpeak(rawText, {
   const releaseDeadline = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
-    signal?.removeEventListener("abort", cancel);
   };
   const cancel = () => {
     if (cancelled) return;
@@ -115,35 +119,28 @@ export function fishSpeak(rawText, {
 
       objectUrl = URL.createObjectURL(blob);
       if (cancelled) { cleanup(); return; }
-
       const audio = new Audio(objectUrl);
-      audio.volume = Math.max(0, Math.min(1, volume));
       audioEl = audio;
+      audio.volume = Math.max(0, Math.min(1, volume));
 
-      audio.onended = () => {
+      const finish = (error) => {
+        if (cancelled) return;
+        cancelled = true;
         cleanup();
-        if (!cancelled) onEnd?.();
+        if (error) onError?.(error);
+        else onEnd?.();
       };
+      audio.onended = () => finish();
+      audio.onerror = () => finish(new Error("Audio playback failed"));
 
-      audio.onerror = () => {
-        cleanup();
-        if (!cancelled) onError?.(new Error("Fish audio playback failed"));
-      };
-
-      if (cancelled) { cleanup(); return; }
-
-      // Safari requires play() inside a user-gesture context. On the first
-      // Cortex response the gesture is the user's mic tap — typically fine.
-      try {
-        await audio.play();
-        if (!cancelled) onStart?.();
-      } catch (playErr) {
-        cleanup();
-        if (!cancelled) onError?.(playErr);
-      }
-
+      await audio.play();
+      if (cancelled) return;
+      stopCompletion = watchAudioCompletion(audio, finish);
+      onStart?.();
     } catch (err) {
       if (cancelled) return;
+      cancelled = true;
+      cleanup();
       onError?.(err);
     }
   })();
