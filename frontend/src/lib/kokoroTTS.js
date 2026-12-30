@@ -40,11 +40,12 @@ export const KOKORO_VOICES = [
 export const DEFAULT_KOKORO_VOICE = "af_heart";
 
 export function getKokoroVoiceId() {
-  try { return localStorage.getItem(PREF_KEY) || DEFAULT_KOKORO_VOICE; } catch { return DEFAULT_KOKORO_VOICE; }
+  try { const id=localStorage.getItem(PREF_KEY);return KOKORO_VOICES.some(v=>v.id===id)?id:DEFAULT_KOKORO_VOICE; } catch { return DEFAULT_KOKORO_VOICE; }
 }
 
 export function saveKokoroVoiceId(id) {
-  try { localStorage.setItem(PREF_KEY, id); } catch {}
+  if(!KOKORO_VOICES.some(v=>v.id===id))return false;
+  try { localStorage.setItem(PREF_KEY,id);return localStorage.getItem(PREF_KEY)===id; } catch {return false;}
 }
 
 // ── Core speak function ───────────────────────────────────────────────────

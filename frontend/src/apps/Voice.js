@@ -18,7 +18,7 @@ import {
   getStreamVoiceId,
   saveStreamVoiceId,
 } from "../lib/streamTTS";
-import { fishSpeak } from "../lib/fishTTS";
+import {loadVoiceSettings,commitVoiceSettings,subscribeVoiceSettings,sharedSpeechPreferences,voiceRouteDescription} from "../lib/voiceSettings";
 import { speakCortex } from "../lib/cortexTTSManager";
 import { parseActions, executeActions, buildActionSummary } from "../lib/cortexActions";
 import { useOS } from "../context/OSContext";
@@ -65,7 +65,6 @@ function buildVoiceContextPrompt(windows, activeId) {
 
 // ── Constants ──────────────────────────────────────────────────────────────
 const VOICE_SESSION_KEY  = "cortex_voice_history";
-const VOICE_SETTINGS_KEY = "cortex_voice_settings_v2";
 const MAX_HISTORY_PAIRS  = 15;
 const SILENCE_TIMEOUT_MS = 2400; // continuous=true: stop after 2.4s silence
 const NETWORK_RETRY_MAX  = 2;    // transient network errors — retry up to 2×
@@ -99,24 +98,6 @@ function getSTTLanguage() {
   return "en-US";
 }
 
-function getDefaultVoiceSettings() {
-  return {
-    continuousConversation: true,
-    conversationTimeout: "never",
-    autoResumeListen: true,
-    wakeWordEnabled: false,
-    bargeIn: false,
-    voiceFeedback: true,
-    preferredVoiceName: null,
-    rate: 1.0,
-    pitch: 1.0,
-    volume: 1.0,
-    autoSelectBestVoice: true,
-    voiceEngine: "kokoro",
-    streamVoiceId: DEFAULT_STREAM_VOICE,
-  };
-}
-
 const TIMEOUT_OPTIONS = [
   { value: "never", label: "Never"  },
   { value: "5",     label: "5 min"  },
@@ -137,18 +118,6 @@ function loadVoiceHistory() {
 
 function saveVoiceHistory(history) {
   try { localStorage.setItem(VOICE_SESSION_KEY, JSON.stringify(history)); } catch {}
-}
-
-function loadSettings() {
-  try {
-    const raw = localStorage.getItem(VOICE_SETTINGS_KEY);
-    if (!raw) return getDefaultVoiceSettings();
-    return { ...getDefaultVoiceSettings(), ...JSON.parse(raw) };
-  } catch { return getDefaultVoiceSettings(); }
-}
-
-function saveSettings(s) {
-  try { localStorage.setItem(VOICE_SETTINGS_KEY, JSON.stringify(s)); } catch {}
 }
 
 // ── Markdown stripper ─────────────────────────────────────────────────────
@@ -627,6 +596,7 @@ function Segmented({ options, value, onChange }) {
       {options.map((opt) => (
         <button
           key={opt.value}
+          aria-pressed={value===opt.value}
           onClick={() => onChange(opt.value)}
           style={{
             padding: "5px 11px", borderRadius: 8,
@@ -704,7 +674,7 @@ export default function Voice() {
   const [transcript, setTranscript]             = useState("");
   const [interimText, setInterimText]           = useState("");
   const [conversation, setConversation]         = useState(loadVoiceHistory);
-  const [settings, setSettings]                 = useState(loadSettings);
+  const [settings, setSettings]                 = useState(loadVoiceSettings);
   const [activeView, setActiveView]             = useState("voice");
   const [availableVoices, setAvailableVoices]   = useState([]);
   const [previewingVoice, setPreviewingVoice]   = useState(null);
@@ -767,6 +737,10 @@ export default function Voice() {
   // Keep refs in sync
   useEffect(() => { conversationRef.current = conversation; }, [conversation]);
   useEffect(() => { settingsRef.current = settings; }, [settings]);
+  useEffect(()=>subscribeVoiceSettings(next=>{
+    const merged={...settingsRef.current,...sharedSpeechPreferences(next)};
+    settingsRef.current=merged;setSettings(merged);
+  }),[]);
   useEffect(() => { phaseRef.current = phase; }, [phase]);
   useEffect(() => { windowsRef.current = windows; }, [windows]);
   useEffect(() => { activeIdRef.current = activeId; }, [activeId]);
@@ -819,11 +793,10 @@ export default function Voice() {
       if (!mountedRef.current) return;
       const voices = getAvailableVoices();
       setAvailableVoices(voices);
-      if (settings.autoSelectBestVoice && !settings.preferredVoiceName) {
+      if (settingsRef.current.autoSelectBestVoice && !settingsRef.current.preferredVoiceName) {
         const best = getBestVoice();
         if (best) {
-          savePreferredVoiceName(best.name);
-          updateSettings({ preferredVoiceName: best.name });
+          if(updateSettings({ preferredVoiceName: best.name }))savePreferredVoiceName(best.name);
         }
       }
     });
@@ -856,6 +829,7 @@ export default function Voice() {
       clearTimeout(autoListenTimerRef.current);
       clearTimeout(timeoutTimerRef.current);
       clearTimeout(silenceTimerRef.current);
+      clearTimeout(previewTimerRef.current);
       cancelSpeechRef.current?.();
       abortRef.current?.abort();
       stopBargeInDetector();
@@ -894,17 +868,17 @@ export default function Voice() {
 
   // Settings helpers
   const updateSettings = useCallback((patch) => {
-    setSettings((prev) => {
-      const next = { ...prev, ...patch };
-      saveSettings(next);
-      return next;
-    });
+    const next=commitVoiceSettings(patch);
+    if(!next){toast.error("Voice preference could not be saved.");return false;}
+    const merged={...settingsRef.current,...patch,...sharedSpeechPreferences(next)};
+    settingsRef.current=merged;setSettings(merged);return true;
   }, []);
 
   // Live preview
   const triggerLivePreview = useCallback((patch) => {
     clearTimeout(previewTimerRef.current);
     previewTimerRef.current = setTimeout(() => {
+      if(!mountedRef.current||phaseRef.current!=="idle")return;
       cancelSpeechRef.current?.();
       cancelSpeechRef.current = null;
       window.speechSynthesis?.cancel();
@@ -2353,21 +2327,22 @@ export default function Voice() {
           <Card>
             <SectionHeader label="Voice Matrix" />
             <p style={{ fontSize: 11, color: "rgba(255,255,255,0.3)", marginBottom: 14, marginTop: -4, lineHeight: 1.6 }}>
-              Kokoro-82M & Edge Neural provide hyper-realistic human voice for free. Fish Audio uses server AI (key required). Neural Human uses Amazon Polly (free). Device Voice uses browser built-in synthesis.
+              Browser-local settings shared with Settings. Engine choice is a preference, not proof of service availability or quality. {voiceRouteDescription(settings.voiceEngine)} Some fallback services may have usage costs.
             </p>
 
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 16 }}>
               {[
-                { key: "kokoro",  label: "Kokoro 82M",   desc: "Local Neural · Free" },
-                { key: "edge",    label: "Edge Neural",   desc: "Microsoft · Free" },
-                { key: "fish",    label: "Fish Audio",    desc: "Neural AI · Key" },
-                { key: "stream",  label: "Neural Human",  desc: "Amazon Polly · Free" },
+                { key: "kokoro",  label: "Kokoro 82M",   desc: "Server-local preference" },
+                { key: "edge",    label: "Edge Neural",   desc: "Server-routed preference" },
+                { key: "fish",    label: "Fish Audio",    desc: "Configured provider" },
+                { key: "stream",  label: "StreamElements",  desc: "StreamElements service" },
                 { key: "browser", label: "Device Voice",  desc: "Browser built-in" },
               ].map(({ key, label, desc }) => {
                 const active = settings.voiceEngine === key;
                 return (
                   <button
                     key={key}
+                    aria-pressed={active}
                     onClick={() => updateSettings({ voiceEngine: key })}
                     style={{
                       flex: "1 1 120px", borderRadius: 12, padding: "10px 8px", textAlign: "center",
@@ -2401,8 +2376,8 @@ export default function Voice() {
 
             <div style={{ borderTop: "1px solid rgba(255,255,255,0.05)", paddingTop: 12, marginBottom: 4 }}>
               <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-                <div style={{ fontSize: 13, color: "#fff", fontWeight: 500 }}>Speed</div>
-                <span style={{ fontSize: 9, fontFamily: "'JetBrains Mono', monospace", color: "rgba(74,158,255,0.4)" }}>tap to preview</span>
+                <div style={{ fontSize: 13, color: "#fff", fontWeight: 500 }}>Speed (where supported)</div>
+                <span style={{ fontSize: 9, fontFamily: "'JetBrains Mono', monospace", color: "rgba(74,158,255,0.4)" }}>change preference</span>
               </div>
               <Segmented
                 options={[
@@ -2411,7 +2386,7 @@ export default function Voice() {
                   { value: 1.3,  label: "1.3×"  },
                 ]}
                 value={settings.rate}
-                onChange={(v) => { updateSettings({ rate: v }); triggerLivePreview({ rate: v }); }}
+                onChange={(v) => updateSettings({ rate: v })}
               />
             </div>
 
@@ -2419,14 +2394,14 @@ export default function Voice() {
               <div style={{ borderTop: "1px solid rgba(255,255,255,0.05)", paddingTop: 12, marginBottom: 4 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
                   <div style={{ fontSize: 13, color: "#fff", fontWeight: 500 }}>Pitch</div>
-                  <span style={{ fontSize: 9, fontFamily: "'JetBrains Mono', monospace", color: "rgba(74,158,255,0.4)" }}>tap to preview</span>
+                  <span style={{ fontSize: 9, fontFamily: "'JetBrains Mono', monospace", color: "rgba(74,158,255,0.4)" }}>change preference</span>
                 </div>
                 <Segmented
                   options={[
                     { value: 0.8, label: "Low" }, { value: 1.0, label: "Normal" }, { value: 1.2, label: "High" },
                   ]}
                   value={settings.pitch}
-                  onChange={(v) => { updateSettings({ pitch: v }); triggerLivePreview({ pitch: v }); }}
+                  onChange={(v) => updateSettings({ pitch: v })}
                 />
               </div>
             )}
@@ -2434,7 +2409,7 @@ export default function Voice() {
             <div style={{ borderTop: "1px solid rgba(255,255,255,0.05)", paddingTop: 12 }}>
               <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
                 <div style={{ fontSize: 13, color: "#fff", fontWeight: 500 }}>Volume</div>
-                <span style={{ fontSize: 9, fontFamily: "'JetBrains Mono', monospace", color: "rgba(74,158,255,0.4)" }}>tap to preview</span>
+                <span style={{ fontSize: 9, fontFamily: "'JetBrains Mono', monospace", color: "rgba(74,158,255,0.4)" }}>change preference</span>
               </div>
               <Segmented
                 options={[
@@ -2442,17 +2417,19 @@ export default function Voice() {
                   { value: 0.85, label: "85%" }, { value: 1.0, label: "100%" },
                 ]}
                 value={settings.volume}
-                onChange={(v) => { updateSettings({ volume: v }); triggerLivePreview({ volume: v }); }}
+                onChange={(v) => updateSettings({ volume: v })}
               />
             </div>
+            <button className="neon-btn w-full justify-center mt-4" disabled={phase!=="idle"||isLivePreviewing} onClick={()=>triggerLivePreview({})}>Preview selected speech preference</button>
+            <p className="text-xs text-slate-400 mt-2">Preview uses a fixed test phrase and may contact the selected service or its existing fallbacks. Rate changes apply where supported.</p>
           </Card>
 
-          {/* Fish Audio Voice Selection */}
-          {settings.voiceEngine !== "browser" && (
+          {/* StreamElements Voice Selection */}
+          {settings.voiceEngine === "stream" && (
             <Card>
-              <SectionHeader label="Fish Audio Human Voice" />
+              <SectionHeader label="StreamElements Voice Selection" />
               <p style={{ fontSize: 11, color: "rgba(255,255,255,0.3)", marginBottom: 14, marginTop: -4, lineHeight: 1.6 }}>
-                Real human voices — powered by Fish Audio. Tap ▶ to preview any voice.
+                Voice names from the StreamElements catalogue. Choose a voice; preview is a separate action.
               </p>
 
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -2462,7 +2439,7 @@ export default function Voice() {
                   return (
                     <div
                       key={v.id}
-                      onClick={() => { updateSettings({ streamVoiceId: v.id }); saveStreamVoiceId(v.id); }}
+                      onClick={() => { if(updateSettings({ streamVoiceId: v.id }))saveStreamVoiceId(v.id); }}
                       style={{
                         display: "flex", alignItems: "center", justifyContent: "space-between",
                         padding: "12px 14px", borderRadius: 12, cursor: "pointer",
@@ -2481,7 +2458,7 @@ export default function Voice() {
                             padding: "1px 5px", borderRadius: 3,
                             background: "rgba(0,240,255,0.08)", border: "1px solid rgba(0,240,255,0.25)", color: "#00F0FF",
                           }}>
-                            FISH AUDIO
+                            STREAM ELEMENTS
                           </span>
                           <span style={{ fontSize: 10, fontFamily: "'JetBrains Mono', monospace", color: "rgba(255,255,255,0.3)" }}>
                             {v.gender === "M" ? "♂" : "♀"} {v.accent}
@@ -2504,7 +2481,8 @@ export default function Voice() {
                             cancelSpeechRef.current = null;
                             setPreviewingVoice(v.id);
                             const phrase = `Hi, I'm ${v.label}. Cortex is online and ready.`;
-                            const cancel = fishSpeak(phrase, {
+                            const cancel = streamSpeak(phrase, {
+                              voiceId:v.id, rate:settings.rate||1.0,
                               volume: settings.volume ?? 1.0,
                               onStart: () => {},
                               onEnd:   () => { if (mountedRef.current) setPreviewingVoice(null); },
@@ -2590,8 +2568,7 @@ export default function Voice() {
                       <div
                         key={v.name}
                         onClick={() => {
-                          updateSettings({ preferredVoiceName: v.name, autoSelectBestVoice: false });
-                          savePreferredVoiceName(v.name);
+                          if(updateSettings({ preferredVoiceName: v.name, autoSelectBestVoice: false }))savePreferredVoiceName(v.name);
                         }}
                         style={{
                           display: "flex", alignItems: "center", justifyContent: "space-between",

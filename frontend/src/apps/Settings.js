@@ -1,11 +1,11 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect } from "react";
 import { motion } from "framer-motion";
 import { useOS } from "../context/OSContext";
 import WallpaperStudio from "../components/WallpaperStudio";
 import ExportManager from "../components/ExportManager";
 import { useMobilePrefs, LOCK_TIMEOUT_OPTIONS } from "../hooks/useMobilePrefs";
 import { useBreakpoint } from "../hooks/useBreakpoint";
-import { getPreferredProvider, setPreferredProvider, getVoicePrefs, setVoicePrefs, authApi } from "../lib/api";
+import { getPreferredProvider, setPreferredProvider, authApi } from "../lib/api";
 import { useBrightnessContext } from "../context/BrightnessContext";
 import LocationSetup, { getStoredCity } from "../components/LocationSetup";
 import { resetBootFlag } from "../components/BootScreen";
@@ -17,6 +17,7 @@ import {
 } from "../lib/soundEngine";
 import { PERSONAS, getActivePersona, setActivePersona } from "../lib/cortexPersonas";
 import ReminderPanel from "../components/ReminderPanel";
+import {loadVoiceSettings,commitVoiceSettings,subscribeVoiceSettings,VOICE_RATE_OPTIONS,VOICE_VOLUME_OPTIONS,voiceRouteDescription} from "../lib/voiceSettings";
 import { KOKORO_VOICES, getKokoroVoiceId, saveKokoroVoiceId } from "../lib/kokoroTTS";
 
 /* ── Toggle row ────────────────────────────────────────────────────────────── */
@@ -63,6 +64,7 @@ function Segmented({ options, value, onChange }) {
       {options.map((opt) => (
         <button
           key={opt.value}
+          aria-pressed={value===opt.value}
           onClick={() => onChange(opt.value)}
           style={{
             padding: "6px 12px",
@@ -100,25 +102,14 @@ const PROVIDER_OPTIONS = [
 
 /* ── Main Settings component ───────────────────────────────────────────────── */
 const VOICE_PROVIDER_OPTIONS = [
-  { value: "kokoro",  label: "Kokoro (Free · Best Quality)", desc: "Kokoro-82M open-source model — 14 natural voices, runs on your server, no API key" },
-  { value: "stream",  label: "StreamElements (Free)",         desc: "Amazon Polly Neural voices — human quality, no API key required" },
-  { value: "browser", label: "Browser (local)",               desc: "Uses your device's built-in voices — Microsoft Edge Neural, Chrome, Apple" },
+  { value: "kokoro", label: "Kokoro", desc: "Configured server-local model preference" },
+  { value: "edge", label: "Edge Neural", desc: "Server-routed speech preference" },
+  { value: "fish", label: "Fish Audio", desc: "Configured server provider preference" },
+  { value: "stream", label: "StreamElements", desc: "External speech service preference" },
+  { value: "browser", label: "Browser", desc: "Browser speech synthesis" },
 ];
-
-const RATE_OPTIONS = [
-  { value: 0.75, label: "0.75×" },
-  { value: 0.9,  label: "0.9×"  },
-  { value: 1.0,  label: "1×"    },
-  { value: 1.15, label: "1.15×" },
-  { value: 1.3,  label: "1.3×"  },
-];
-
-const VOLUME_OPTIONS = [
-  { value: 0.5,  label: "50%"  },
-  { value: 0.7,  label: "70%"  },
-  { value: 0.85, label: "85%"  },
-  { value: 1.0,  label: "100%" },
-];
+const RATE_OPTIONS=VOICE_RATE_OPTIONS.map(value=>({value,label:value+"×"}));
+const VOLUME_OPTIONS=VOICE_VOLUME_OPTIONS.map(value=>({value,label:Math.round(value*100)+"%"}));
 
 export default function Settings() {
   const { user, logout, openApp } = useOS();
@@ -129,15 +120,16 @@ export default function Settings() {
   const [showLocationSetup, setShowLocationSetup] = useState(false);
   const currentCity = getStoredCity();
 
-  const [voicePrefs, setVoicePrefsState] = useState(() => getVoicePrefs());
+  const [voicePrefs, setVoicePrefsState] = useState(loadVoiceSettings);
+  useEffect(()=>subscribeVoiceSettings(setVoicePrefsState),[]);
   const [activePersonaId, setActivePersonaId] = useState(() => getActivePersona().id);
   const [kokoroVoice, setKokoroVoiceState] = useState(() => getKokoroVoiceId());
 
 
   function handleVoicePrefChange(key, value) {
-    const next = { ...voicePrefs, [key]: value };
-    setVoicePrefsState(next);
-    setVoicePrefs(next);
+    const next=commitVoiceSettings({[key]:value});
+    if(next)setVoicePrefsState(next);
+    else toast.error("Voice preference could not be saved.");
   }
 
   function handleProviderChange(val) {
@@ -390,8 +382,7 @@ export default function Settings() {
         <div className="mono-label">// Voice</div>
         <h3 className="font-heading text-base font-bold mb-1">Cortex Voice</h3>
         <p className="text-xs text-slate-500 mb-4">
-          Kokoro uses a free open-source AI model running on your server — no API key or payment required.
-          StreamElements uses Amazon Polly Neural voices. Browser uses your device's built-in voices.
+          These browser-local preferences are shared with the Voice app. Changing a setting here does not play speech or contact a speech provider. Availability, quality and costs are not verified.
         </p>
 
         {/* Provider */}
@@ -399,11 +390,12 @@ export default function Settings() {
           <div className="text-xs text-slate-400 font-mono uppercase tracking-widest mb-2">Voice Provider</div>
           <div className="space-y-2">
             {VOICE_PROVIDER_OPTIONS.map((opt) => {
-              const active = voicePrefs.provider === opt.value;
+              const active = voicePrefs.voiceEngine === opt.value;
               return (
                 <button
                   key={opt.value}
-                  onClick={() => handleVoicePrefChange("provider", opt.value)}
+                  aria-pressed={active}
+                  onClick={() => handleVoicePrefChange("voiceEngine", opt.value)}
                   style={{
                     width: "100%", textAlign: "left", padding: "10px 14px",
                     borderRadius: 10,
@@ -435,9 +427,11 @@ export default function Settings() {
           </div>
         </div>
 
+        <p className="text-xs text-slate-400 mb-3" role="status">{voiceRouteDescription(voicePrefs.voiceEngine)} Current fallbacks may transmit spoken text to other services; verify usage terms before speaking.</p>
+        <button className="neon-btn w-full justify-center mb-4" onClick={()=>openApp?.("voice")}>Open Voice for speech playback and advanced controls</button>
         {/* Speech rate */}
         <div className="mb-4">
-          <div className="text-xs text-slate-400 font-mono uppercase tracking-widest mb-2">Speech Rate</div>
+          <div className="text-xs text-slate-400 font-mono uppercase tracking-widest mb-2">Speech Rate (where the engine supports it)</div>
           <Segmented
             options={RATE_OPTIONS}
             value={voicePrefs.rate}
@@ -446,7 +440,7 @@ export default function Settings() {
         </div>
 
         {/* Kokoro voice picker — only shown when Kokoro is selected */}
-        {voicePrefs.provider === "kokoro" && (
+        {voicePrefs.voiceEngine === "kokoro" && (
           <div className="mb-4">
             <div className="text-xs text-slate-400 font-mono uppercase tracking-widest mb-2">Kokoro Voice</div>
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -465,7 +459,7 @@ export default function Settings() {
                         return (
                           <button
                             key={v.id}
-                            onClick={() => { saveKokoroVoiceId(v.id); setKokoroVoiceState(v.id); }}
+                            onClick={() => { if(saveKokoroVoiceId(v.id))setKokoroVoiceState(v.id);else toast.error("Kokoro voice could not be saved."); }}
                             title={v.note}
                             style={{
                               padding: "5px 10px",
@@ -496,7 +490,7 @@ export default function Settings() {
               })}
             </div>
             <div style={{ fontSize: 10, fontFamily: "monospace", color: "rgba(255,255,255,0.25)", marginTop: 8 }}>
-              First request downloads ~320MB model (one-time). Subsequent requests: ~200–500ms.
+              Playback requires a configured model on the server. Startup time and performance are not verified.
             </div>
           </div>
         )}
