@@ -202,6 +202,7 @@ function Desktop() {
   const [showOnboarding, setShowOnboarding] = useState(false);
   // Morning briefing — shown when returning after ≥ 3 hours away
   const [showMorningBrief, setShowMorningBrief] = useState(false);
+  const returnVisit=useRef({id:null,due:false});
   // Phase 1: Focus Tunnel
   const [focusActive, setFocusActive] = useState(false);
 
@@ -228,8 +229,8 @@ function Desktop() {
     setShowBoot(false);
     if (!isLocationSetupDone()) {
       setShowLocation(true);
-    } else if (shouldRunNightAgent()) {
-      // Returning user after long absence — Cortex morning briefing first
+    } else if (returnVisit.current.due) {
+      returnVisit.current.due=false;
       setShowMorningBrief(true);
     } else {
       setShowWelcomeP(true);
@@ -241,7 +242,8 @@ function Desktop() {
   useEffect(() => {
     if (showLocation && isLocationSetupDone()) {
       setShowLocation(false);
-      if (shouldRunNightAgent()) {
+      if (returnVisit.current.due) {
+        returnVisit.current.due=false;
         setShowMorningBrief(true);
       } else {
         setShowWelcomeP(true);
@@ -249,13 +251,25 @@ function Desktop() {
     }
   }, [showLocation]);
 
-  // Stamp last-seen on every page visibility change so the gap is accurate
-  useEffect(() => {
-    stampLastSeen();
-    const onVis = () => { if (document.visibilityState === "hidden") stampLastSeen(); };
-    document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
-  }, []);
+  // Capture the prior account-specific visit BEFORE stamping this visit.
+  useEffect(()=>{
+    const id=user?.id;if(!id)return;
+    if(returnVisit.current.id!==id){
+      returnVisit.current={id,due:shouldRunNightAgent(id)};
+      stampLastSeen(id);
+    }
+    if(!showBoot&&isLocationSetupDone()&&!showLocation&&!showOnboarding&&returnVisit.current.due){
+      returnVisit.current.due=false;setShowMorningBrief(true);
+    }
+    const onVis=()=>{
+      if(document.visibilityState==="hidden")stampLastSeen(id);
+      else if(shouldRunNightAgent(id)){stampLastSeen(id);setShowMorningBrief(true);}
+    };
+    const manual=()=>setShowMorningBrief(true);
+    document.addEventListener("visibilitychange",onVis);
+    window.addEventListener("cortex:open-return-brief",manual);
+    return()=>{document.removeEventListener("visibilitychange",onVis);window.removeEventListener("cortex:open-return-brief",manual);};
+  },[user?.id,showBoot,showLocation,showOnboarding]);
 
   const handleLocationComplete = useCallback((city) => {
     setShowLocation(false);
@@ -665,7 +679,8 @@ function Desktop() {
       <AnimatePresence>
         {showMorningBrief && !showBoot && !showOnboarding && !showLocation && (
           <MorningBriefing
-            key="morning-brief"
+            key={"morning-brief-"+user?.id}
+            userId={user?.id}
             onDismiss={() => {
               setShowMorningBrief(false);
               setShowWelcomeP(true);

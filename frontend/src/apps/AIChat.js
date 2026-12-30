@@ -766,6 +766,7 @@ export default function AIChat() {
   const [activePersonaId, setActivePersonaIdState] = useState(() => getActivePersona().id);
   // Jobs counter — reactive update after SCHEDULE tag fires
   const [scheduledJobCount, setScheduledJobCount] = useState(() => cortexScheduler.listJobs().length);
+  useEffect(()=>cortexScheduler.subscribe(s=>setScheduledJobCount(s.jobs.length)),[]);
   const windowsRef    = useRef([]);
   const activeIdRef   = useRef(null);
   const messagesRef   = useRef([]);
@@ -1344,14 +1345,9 @@ export default function AIChat() {
             closeWindow,
             focusWindow,
             windows: windowsRef.current,
-            onSchedule: (job) => {
-              pushNotification(
-                `\u23F0 Reminder set: ${job.title}`,
-                `Fires in ${cortexScheduler.formatRemaining(job)}${job.recur !== "none" ? ` \u00b7 repeats ${job.recur}` : ""}.`,
-                "success",
-                [{ label: "View in Settings", type: "open_app", payload: "settings" }]
-              );
-              setScheduledJobCount(cortexScheduler.listJobs().length);
+            onSchedule: () => {
+              pushNotification("Reminder proposed","Confirm the proposed reminder in Settings to save it on the server.","info",
+                [{label:"Review in Settings",type:"open_app",payload:"settings"}]);
             },
           });
         }

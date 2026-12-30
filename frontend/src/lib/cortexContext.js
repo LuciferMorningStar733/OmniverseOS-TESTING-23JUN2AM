@@ -179,12 +179,7 @@ export function buildCortexSystemPrompt(osContext = {}) {
   // ── Active Scheduler Jobs ─────────────────────────────────────────────────
   const scheduledJobs = cortexScheduler.listJobs();
   if (scheduledJobs.length > 0) {
-    prompt += `\n=== ACTIVE SCHEDULED REMINDERS (do NOT re-schedule these) ===\n`;
-    for (const job of scheduledJobs) {
-      const remaining = cortexScheduler.formatRemaining(job);
-      const recur = job.recur !== "none" ? ` [${job.recur}]` : "";
-      prompt += `- "${job.title}" fires in ${remaining}${recur} (id: ${job.id})\n`;
-    }
+    prompt += `\nThere are ${scheduledJobs.length} active server-confirmed reminders. Review list in Settings; do not assume a proposal has been saved.\n`;
   }
 
   // ── P9: CMD tag instructions ───────────────────────────────────────────────
@@ -195,13 +190,14 @@ export function buildCortexSystemPrompt(osContext = {}) {
   prompt += `  [CMD:CLOSE_APP:appId]                                         — close an OS app\n`;
   prompt += `  [CMD:FOCUS_APP:appId]                                         — focus/bring an app to the foreground\n`;
   prompt += `  [CMD:OPEN_URL:https://...]                                    — open a URL in the browser\n`;
-  prompt += `  [CMD:SCHEDULE:{"id":"<uid>","title":"<text>","delay_ms":<ms>,"recur":"none|daily|weekly"}]  — schedule a reminder\n\n`;
+  prompt += `  [CMD:SCHEDULE:{"id":"<uid>","title":"<text>","delay_ms":<ms>,"recur":"none|daily|weekly"}]  — propose a reminder for confirmation in Settings\n\n`;
   prompt += `Valid app IDs: chat, notes, tasks, calendar, files, music, videos, browser, settings, dashboard, analytics, finance, code, image, voice, memory, clipboard, watchlist, nebula\n\n`;
   prompt += `Usage rules:\n`;
   prompt += `  - Embed the tag inline with your reply. Example: "Sure, opening Notes! [CMD:OPEN_APP:notes]"\n`;
   prompt += `  - Only emit CMD tags when ACTUALLY performing the action — not hypothetically.\n`;
   prompt += `  - One tag per action. Multiple actions = multiple tags.\n`;
-  prompt += `  - For reminders: convert natural language time to delay_ms. "in 2 hours" = 7200000. "tomorrow morning" ≈ ms until 9am next day.\n`;
+  prompt += `  - Reminders are only proposed; never claim saved until the user confirms in Settings and receives a server receipt. No offline push.
+  - For reminders: convert natural language time to delay_ms. "in 2 hours" = 7200000. "tomorrow morning" ≈ ms until 9am next day.\n`;
   prompt += `  - id for SCHEDULE must be a short unique slug (e.g. "remind-call-john-1").\n`;
   prompt += `  - Do NOT schedule something already in the ACTIVE SCHEDULED REMINDERS list above.\n`;
 

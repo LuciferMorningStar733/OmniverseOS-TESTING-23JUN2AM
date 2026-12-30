@@ -1,13 +1,13 @@
 /**
- * MorningBriefing — Cortex overnight briefing modal.
+ * MorningBriefing — Cortex return-time workspace briefing.
  *
  * Full-screen cinematic overlay. Appears after login when Cortex
- * has prepared insights from notes, tasks, and calendar events.
+ * checks current notes, tasks and calendar events.
  * Nothing is auto-committed — user reviews and dismisses each item.
  */
 import React, { useEffect, useState, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { runNightAgent, shouldRunNightAgent, getStoredBrief, clearNightBrief, stampLastSeen } from "../lib/nightAgent";
+import { runNightAgent, stampLastSeen } from "../lib/nightAgent";
 
 const URGENCY_COLORS = {
   high:   { bg: "rgba(255,0,60,0.08)",  border: "rgba(255,0,60,0.25)",  text: "#FF6B7A" },
@@ -100,45 +100,22 @@ function BriefItem({ item, index, visible }) {
   );
 }
 
-export default function MorningBriefing({ onDismiss }) {
-  const [phase,  setPhase]  = useState("loading"); // loading | thinking | ready
-  const [status, setStatus] = useState("Checking your workspace…");
-  const [brief,  setBrief]  = useState(null);
-  const [itemsVisible, setItemsVisible] = useState(false);
-  const ran = useRef(false);
-
-  useEffect(() => {
-    if (ran.current) return;
-    ran.current = true;
-
-    // Check for a cached brief first (e.g. page refresh mid-session)
-    const stored = getStoredBrief();
-    if (stored && (Date.now() - stored.generatedAt) < 30 * 60 * 1000) {
-      setBrief(stored);
-      setPhase("ready");
-      setTimeout(() => setItemsVisible(true), 400);
-      return;
-    }
-
-    // Run fresh analysis
-    setPhase("thinking");
-    runNightAgent({
-      onStatus: setStatus,
-    }).then(result => {
-      if (!result) { onDismiss?.(); return; }
-      setBrief(result);
-      setPhase("ready");
-      setTimeout(() => setItemsVisible(true), 500);
-    }).catch(() => {
-      onDismiss?.();
-    });
-  }, [onDismiss]);
-
-  const handleDismiss = () => {
-    clearNightBrief();
-    stampLastSeen();
-    onDismiss?.();
-  };
+export default function MorningBriefing({ onDismiss,userId }) {
+  const [phase,setPhase]=useState("loading");
+  const [status,setStatus]=useState("Checking your workspace…");
+  const [brief,setBrief]=useState(null);
+  const [itemsVisible,setItemsVisible]=useState(false);
+  const [attempt,setAttempt]=useState(0);
+  useEffect(()=>{
+    let alive=true,timer;
+    setPhase("thinking");setBrief(null);setItemsVisible(false);
+    runNightAgent({onStatus:s=>{if(alive)setStatus(s);}}).then(result=>{
+      if(!alive)return;
+      setBrief(result);setPhase("ready");timer=setTimeout(()=>{if(alive)setItemsVisible(true);},500);
+    }).catch(()=>{if(alive){setStatus("Workspace check unavailable. Retry when connected.");setPhase("error");}});
+    return()=>{alive=false;clearTimeout(timer);};
+  },[attempt,userId]);
+  const handleDismiss=()=>{stampLastSeen(userId);onDismiss?.();};
 
   return (
     <motion.div
@@ -217,7 +194,7 @@ export default function MorningBriefing({ onDismiss }) {
               fontSize: 11, fontFamily: "monospace", letterSpacing: "0.12em",
               textTransform: "uppercase", color: "rgba(0,240,255,0.6)", marginBottom: 3,
             }}>
-              Cortex · overnight analysis
+              Cortex · return-time check
             </div>
             <div style={{
               fontSize: 16, fontWeight: 700, color: "#e2e8f0",
@@ -260,7 +237,7 @@ export default function MorningBriefing({ onDismiss }) {
                   fontSize: 11, fontFamily: "monospace",
                   color: "rgba(0,240,255,0.45)", letterSpacing: "0.08em",
                 }}>
-                  analysing notes · tasks · calendar…
+                  reading current notes · tasks · calendar…
                 </div>
               </motion.div>
             )}
@@ -272,6 +249,8 @@ export default function MorningBriefing({ onDismiss }) {
                 animate={{ opacity: 1 }}
                 style={{ display: "flex", flexDirection: "column", gap: 10 }}
               >
+                {brief.partial&&<div role="alert" style={{color:"#F59E0B",fontSize:12}}>Some records were unavailable, capped or invalid. This is a partial check.</div>}
+                {!brief.items.length&&<p style={{color:"#94a3b8",fontSize:13}}>{brief.partial?"No verified items returned from available sources.":"No open tasks, upcoming events or saved note titles in the checked records."}</p>}
                 {brief.items.map((item, i) => (
                   <BriefItem
                     key={i}
@@ -289,10 +268,9 @@ export default function MorningBriefing({ onDismiss }) {
                   color: "rgba(255,255,255,0.2)",
                 }}>
                   <span>
-                    {brief.items.length} insight{brief.items.length !== 1 ? "s" : ""} prepared
-                    {brief.gapMs ? ` · ${Math.round(brief.gapMs / 3_600_000)}h gap` : ""}
+                    {brief.items.length} verified item{brief.items.length!==1?"s":""} · checked now
                   </span>
-                  <span>nothing was sent or changed</span>
+                  <span>no AI provider called · no records changed</span>
                 </div>
               </motion.div>
             )}
@@ -300,7 +278,7 @@ export default function MorningBriefing({ onDismiss }) {
         </div>
 
         {/* Footer */}
-        {phase === "ready" && (
+        {(phase === "ready" || phase === "error") && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -313,6 +291,7 @@ export default function MorningBriefing({ onDismiss }) {
               gap:        10,
             }}
           >
+            {phase==="error"&&<button onClick={()=>setAttempt(a=>a+1)} className="text-cyan-300">Retry</button>}
             <motion.button
               whileTap={{ scale: 0.95 }}
               onClick={handleDismiss}

@@ -88,15 +88,8 @@ export function executeCmdCommands(commands, { openApp, closeWindow, focusWindow
         case "SCHEDULE": {
           try {
             const params = JSON.parse(arg);
-            if (params.id && params.title && typeof params.delay_ms === "number") {
-              const job = cortexScheduler.schedule({
-                id: params.id,
-                title: params.title,
-                delay_ms: Math.max(1000, params.delay_ms), // minimum 1s
-                recur: params.recur || "none",
-              });
-              onSchedule?.(job);
-            }
+            const proposal=cortexScheduler.propose(params);
+            if(proposal)onSchedule?.(proposal);
           } catch {
             // Malformed JSON — silently ignore
           }

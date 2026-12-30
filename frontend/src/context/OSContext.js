@@ -65,7 +65,7 @@ export const OSProvider = ({ children }) => {
 
   // ── notifications ───────────────────────────────────────────────────────────
   const [notifications, setNotifications] = useState(() =>
-    safeJSON(LS_NOTIFS, [])
+    safeJSON(LS_NOTIFS, []).filter(n=>!n?.serverReminder&&!String(n?.id||"").startsWith("n-sched-"))
   );
 
   // ── wallpaper ───────────────────────────────────────────────────────────────
@@ -91,7 +91,7 @@ export const OSProvider = ({ children }) => {
   }, [windows]);
 
   useEffect(() => {
-    localStorage.setItem(LS_NOTIFS, JSON.stringify(notifications.slice(0, 30)));
+    localStorage.setItem(LS_NOTIFS, JSON.stringify(notifications.filter(n=>!n.serverReminder&&!String(n.id||"").startsWith("n-sched-")).slice(0, 30)));
   }, [notifications]);
 
   // ── auth actions ─────────────────────────────────────────────────────────────
@@ -99,7 +99,9 @@ export const OSProvider = ({ children }) => {
     setLoggingOutState(true);
     try {
       setAuthToken(null);
+      cortexScheduler.stop();
       setUser(null);
+      setNotifications([]);
       setWindows([]);
       // Wipe memory and user-scoped transient state on logout to prevent state leakage
       memClear();
@@ -155,30 +157,32 @@ export const OSProvider = ({ children }) => {
     return () => window.removeEventListener("omniverse:auth-expired", handleAuthExpired);
   }, [logout]);
 
-  // ── Cortex Scheduler init ─────────────────────────────────────────────────
-  useEffect(() => {
-    // Wire the scheduler's fire callback to pushNotification BEFORE hydrating
-    // so missed reminders (negative remaining time) fire with a notification immediately.
-    cortexScheduler.setOnFire((job) => {
-      playNotification();
-      const missed = job.missed;
-      const title = missed ? `⏰ Missed: ${job.title}` : `⏰ ${job.title}`;
-      const message = missed
-        ? `This reminder fired while you were away.`
-        : `Cortex reminder — tap to open chat.`;
-      const actions = [{ label: "Open Chat", type: "open_app", payload: "chat" }];
-      const n = {
-        id:   `n-sched-${Date.now()}`,
-        title,
-        message,
-        type: "info",
-        time: new Date().toISOString(),
-        actions,
-      };
-      setNotifications((prev) => [n, ...prev].slice(0, 50));
+  // ── Server reminder inbox: display only verified due occurrences while connected ──
+  useEffect(()=>{
+    if(!user?.id){cortexScheduler.stop();return;}
+    let alive=true;const shown=new Set();
+    const unsubscribe=cortexScheduler.subscribe(snapshot=>{
+      if(!alive)return;
+      const due=snapshot.jobs.filter(j=>j.status==="due");
+      let newDue=false;
+      const cards=due.map(job=>{
+        const id=`server-reminder-${job.id}-${job.due_ms}`;
+        if(!shown.has(id)){shown.add(id);newDue=true;}
+        return {id,title:`⏰ ${job.title}`,message:"Due reminder from your server. Dismiss to acknowledge.",type:"info",
+          time:new Date(job.due_ms).toISOString(),serverReminder:job,
+          actions:[{label:"Review reminders",type:"open_app",payload:"settings"}]};
+      });
+      if(newDue)playNotification();
+      setNotifications(prev=>[...cards,...prev.filter(n=>!n.serverReminder)].slice(0,100));
     });
-    cortexScheduler.hydrate();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    void cortexScheduler.start();
+    const refresh=()=>{if(!document.hidden)void cortexScheduler.refresh();};
+    const timer=setInterval(refresh,30000);
+    const authChanged=()=>{if(!cortexScheduler.valid())cortexScheduler.stop();};
+    window.addEventListener("omniverse:auth-changed",authChanged);
+    document.addEventListener("visibilitychange",refresh);
+    return()=>{alive=false;clearInterval(timer);document.removeEventListener("visibilitychange",refresh);window.removeEventListener("omniverse:auth-changed",authChanged);unsubscribe();cortexScheduler.stop();setNotifications(prev=>prev.filter(n=>!n.serverReminder));};
+  },[user?.id]);
 
   const login = useCallback(async (email, password) => {
     setAuthenticatingState(true);
@@ -463,12 +467,16 @@ export const OSProvider = ({ children }) => {
     setNotifications((prev) => [n, ...prev].slice(0, 50));
   }, []);
 
-  const clearNotifications = useCallback(() => setNotifications([]), []);
+  const clearNotifications = useCallback(() => setNotifications(prev=>prev.filter(n=>n.serverReminder)), []);
 
-  const dismissNotification = useCallback(
-    (id) => setNotifications((prev) => prev.filter((n) => n.id !== id)),
-    []
-  );
+  const dismissNotification = useCallback(async id=>{
+    const card=notifications.find(n=>n.id===id);
+    if(card?.serverReminder){
+      try{await cortexScheduler.acknowledge(card.serverReminder);}
+      catch{setNotifications(prev=>prev.map(n=>n.id===id?{...n,message:"Acknowledgement unconfirmed. Dismiss again to retry."}:n));return;}
+    }
+    setNotifications(prev=>prev.filter(n=>n.id!==id));
+  },[notifications]);
 
   // ── context value ────────────────────────────────────────────────────────────
   return (

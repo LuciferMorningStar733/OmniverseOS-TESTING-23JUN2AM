@@ -16,7 +16,7 @@ import {
   playClick, playNotification, playBoot, playAIProcess, playAmbientTick,
 } from "../lib/soundEngine";
 import { PERSONAS, getActivePersona, setActivePersona } from "../lib/cortexPersonas";
-import { cortexScheduler } from "../lib/cortexScheduler";
+import ReminderPanel from "../components/ReminderPanel";
 import { KOKORO_VOICES, getKokoroVoiceId, saveKokoroVoiceId } from "../lib/kokoroTTS";
 
 /* ── Toggle row ────────────────────────────────────────────────────────────── */
@@ -130,12 +130,8 @@ export default function Settings() {
 
   const [voicePrefs, setVoicePrefsState] = useState(() => getVoicePrefs());
   const [activePersonaId, setActivePersonaId] = useState(() => getActivePersona().id);
-  const [scheduledJobs, setScheduledJobs] = useState(() => cortexScheduler.listJobs());
   const [kokoroVoice, setKokoroVoiceState] = useState(() => getKokoroVoiceId());
 
-  function refreshJobs() {
-    setScheduledJobs(cortexScheduler.listJobs());
-  }
 
   function handleVoicePrefChange(key, value) {
     const next = { ...voicePrefs, [key]: value };
@@ -341,46 +337,7 @@ export default function Settings() {
         </div>
       </div>
 
-      {/* Cortex Scheduler Status — Feature 1.1 */}
-      {scheduledJobs.length > 0 && (
-        <div className="glass-light rounded-xl p-4 sm:p-5 mb-3">
-          <div className="mono-label">// Cortex Scheduler</div>
-          <h3 className="font-heading text-base font-bold mb-1">Active Reminders</h3>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 10 }}>
-            {scheduledJobs.map((job) => (
-              <div key={job.id} style={{
-                display: "flex", alignItems: "center", gap: 10,
-                padding: "9px 12px", borderRadius: 10,
-                background: "rgba(0,240,255,0.05)",
-                border: "1px solid rgba(0,240,255,0.12)",
-              }}>
-                <i className="fa-solid fa-clock" style={{ color: "#00F0FF", fontSize: 11, flexShrink: 0 }} />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 12.5, color: "#fff", fontWeight: 600, whiteSpace: "nowrap",
-                    overflow: "hidden", textOverflow: "ellipsis" }}>{job.title}</div>
-                  <div style={{ fontSize: 10, fontFamily: "monospace", color: "rgba(0,240,255,0.55)", marginTop: 1 }}>
-                    fires in {cortexScheduler.formatRemaining(job)}
-                    {job.recur !== "none" && ` · ${job.recur}`}
-                  </div>
-                </div>
-                <button
-                  onClick={() => { cortexScheduler.cancel(job.id); refreshJobs(); }}
-                  style={{
-                    width: 26, height: 26, borderRadius: 7, flexShrink: 0,
-                    background: "rgba(255,0,60,0.08)", border: "1px solid rgba(255,0,60,0.2)",
-                    color: "#FF6B7A", fontSize: 10, cursor: "pointer",
-                    display: "flex", alignItems: "center", justifyContent: "center",
-                    transition: "all 0.15s",
-                  }}
-                  title="Cancel reminder"
-                >
-                  <i className="fa-solid fa-xmark" />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      <ReminderPanel />
 
       {/* Cortex AI Provider */}
       <div className="glass-light rounded-xl p-4 sm:p-5 mb-3">

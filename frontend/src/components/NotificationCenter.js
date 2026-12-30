@@ -244,7 +244,7 @@ export default function NotificationCenter() {
                     onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(255,0,60,0.18)"; }}
                     onMouseLeave={(e) => { e.currentTarget.style.background = "rgba(255,0,60,0.07)"; }}
                   >
-                    Clear all
+                    Clear non-reminders
                   </button>
                 )}
                 <button

@@ -70,6 +70,7 @@ async def lifespan(_app: FastAPI):
     await db.users.create_index("email", unique=True)
     for coll in ("notes", "tasks", "events", "transactions", "memories", "files", "images", "clipboard"):
         await db[coll].create_index([("user_id", 1), ("created_at", -1)])
+    await db.workspace_reminders.create_index([("user_id", 1), ("state", 1), ("due_ms", 1)])
     await db.chat_messages.create_index([("user_id", 1), ("session_id", 1), ("created_at", 1)])
     await db.cortex_memories.create_index([("user_id", 1), ("importance_score", -1)])
     await db.cortex_memories.create_index([("user_id", 1), ("category", 1)])
@@ -2993,6 +2994,8 @@ app.include_router(create_analytics_activity_router(db, get_current_user, rate_l
 app.include_router(create_workspace_files_router(db, get_current_user, rate_limit), prefix="/api")
 from routers.note_patch import create_note_patch_router
 app.include_router(create_note_patch_router(db, get_current_user), prefix="/api")
+from routers.workspace_reminders import create_workspace_reminders_router
+app.include_router(create_workspace_reminders_router(db, get_current_user, rate_limit, persistent=not IS_MOCK_DB), prefix="/api")
 
 _cors_env = os.environ.get("CORS_ORIGINS", "").strip()
 if IS_PRODUCTION:
