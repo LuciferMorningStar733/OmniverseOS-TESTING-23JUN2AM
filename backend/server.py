@@ -2711,30 +2711,11 @@ async def check_interrupts(user=Depends(get_current_user)):
 
 # Analytics summary
 @api.get("/analytics/summary")
-async def analytics_summary(user=Depends(get_current_user)):
-    uid = user["id"]
-    notes = await db.notes.count_documents({"user_id": uid})
-    tasks = await db.tasks.count_documents({"user_id": uid})
-    done = await db.tasks.count_documents({"user_id": uid, "status": "done"})
-    events = await db.events.count_documents({"user_id": uid})
-    memories = await db.memories.count_documents({"user_id": uid})
-    images = await db.images.count_documents({"user_id": uid})
-    messages = await db.chat_messages.count_documents({"user_id": uid})
-    txns = await db.transactions.find({"user_id": uid}, {"_id": 0}).to_list(1000)
-    income = sum(t["amount"] for t in txns if t.get("type") == "income")
-    expense = sum(t["amount"] for t in txns if t.get("type") == "expense")
-    return {
-        "notes": notes,
-        "tasks": tasks,
-        "tasks_done": done,
-        "events": events,
-        "memories": memories,
-        "images": images,
-        "messages": messages,
-        "income": income,
-        "expense": expense,
-        "net": income - expense,
-    }
+async def analytics_summary(response: FastAPIResponse, user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "no-store"
+    from routers.analytics_activity import collect_legacy_summary
+    return await collect_legacy_summary(db,user["id"])
+
 
 # ── P14: Multi-Agent Swarm Goal ───────────────────────────────────────────
 

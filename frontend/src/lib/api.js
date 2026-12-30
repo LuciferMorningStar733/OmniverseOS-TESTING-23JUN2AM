@@ -556,6 +556,7 @@ export const crud = (resource) => ({
 
 export const analytics = () => api.get("/analytics/summary").then((r) => r.data);
 export const analyticsActivity = () => api.get("/analytics/activity").then(r => r.data);
+export const dashboardSnapshot = (dateKey,scope,signal) => api.get("/analytics/dashboard", {params:{date_key:dateKey},expectedAuthScope:scope,signal}).then(r=>r.data);
 export const workspaceHealth = () => api.get("/system/health").then(r => r.data);
 export const codeStudioApi = {
   propose: (payload, scope, signal) => api.post("/ai/code-proposal",payload,{expectedAuthScope:scope,signal}).then(r=>r.data),

@@ -1,43 +1,39 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useState, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useOS } from "../context/OSContext";
-import { analytics } from "../lib/api";
+import { dashboardSnapshot, getAuthToken } from "../lib/api";
+import { localDateKey, normalizeDashboard, completionPercent } from "../lib/dashboardEvidence";
 import { APP_META } from "../lib/appMeta";
 import { AreaChart, Area, ResponsiveContainer, Tooltip } from "recharts";
 
-// ── Activity data ─────────────────────────────────────────────────────────
-const fakeActivity = Array.from({ length: 14 }, (_, i) => ({
-  x: i,
-  y: 30 + Math.sin(i / 2) * 25 + Math.random() * 20,
-}));
-
-const QUICK_APP_IDS_DEFAULT = ["chat","image","notes","tasks","calendar","music","code","finance","analytics","memory"];
-const LS_QUICK = "omni_quick_apps";
-function getQuickApps() {
-  try { const s = localStorage.getItem(LS_QUICK); return s ? JSON.parse(s) : QUICK_APP_IDS_DEFAULT; }
-  catch { return QUICK_APP_IDS_DEFAULT; }
+// Session-only custom launch choices: never persist an account's preferences in a shared key.
+const QUICK_APP_IDS_DEFAULT=["chat","image","notes","tasks","calendar","music","code","finance","analytics","memory"];
+let quickSession=null;
+function normalizeQuick(ids){
+ const allowed=new Set(APP_META.filter(a=>a.id!=="settings").map(a=>a.id));
+ return Array.isArray(ids)?[...new Set(ids.filter(x=>allowed.has(x)))].slice(0,10):QUICK_APP_IDS_DEFAULT;
 }
-
-// ── useCountUp — smooth number animation ──────────────────────────────────
-function useCountUp(target, duration = 800, delay = 0) {
-  const [val, setVal] = useState(0);
-  useEffect(() => {
-    if (!target) return;
-    let start = null;
-    let frame;
-    const begin = () => {
-      frame = requestAnimationFrame((ts) => {
-        if (!start) start = ts;
-        const progress = Math.min((ts - start) / duration, 1);
-        const ease = 1 - Math.pow(1 - progress, 3);
-        setVal(Math.round(ease * target));
-        if (progress < 1) begin();
-      });
-    };
-    const t = setTimeout(begin, delay);
-    return () => { clearTimeout(t); cancelAnimationFrame(frame); };
-  }, [target, duration, delay]);
-  return val;
+function clearQuickApps(){quickSession=null;}
+function getQuickApps(scope){
+ if(scope&&quickSession?.scope===scope)return [...quickSession.ids];
+ clearQuickApps();return normalizeQuick(QUICK_APP_IDS_DEFAULT);
+}
+// Animated count-up is visual only; unknown or zero is always explicit.
+function useCountUp(target,duration=700,delay=0){
+ const [val,setVal]=useState(target??null);
+ useEffect(()=>{
+  if(target===null||target===0||window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches){setVal(target);return;}
+  setVal(0);let start=null,frame=0,stopped=false;
+  const tick=ts=>{
+   if(stopped)return;if(start===null)start=ts;
+   const progress=Math.min((ts-start)/duration,1);
+   setVal(Math.round((1-Math.pow(1-progress,3))*target));
+   if(progress<1)frame=requestAnimationFrame(tick);
+  };
+  const timer=setTimeout(()=>{frame=requestAnimationFrame(tick);},delay);
+  return()=>{stopped=true;clearTimeout(timer);cancelAnimationFrame(frame);};
+ },[target,duration,delay]);
+ return target===null?null:target===0?0:val;
 }
 
 // ── NeuralHeartbeat — animated grid lines in hero ─────────────────────────
@@ -47,10 +43,13 @@ function NeuralHeartbeat() {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
+    if(!ctx)return;
+    const reduced=window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
     let animId;
     let t = 0;
     const draw = () => {
       const { width: W, height: H } = canvas;
+      if(!W||!H){if(!reduced)animId=requestAnimationFrame(draw);return;}
       ctx.clearRect(0, 0, W, H);
       ctx.strokeStyle = "rgba(0,240,255,0.06)";
       ctx.lineWidth = 1;
@@ -73,34 +72,26 @@ function NeuralHeartbeat() {
       }
       ctx.stroke();
       t += 0.04;
-      animId = requestAnimationFrame(draw);
+      if(!reduced)animId = requestAnimationFrame(draw);
     };
     const resize = () => {
       canvas.width = canvas.offsetWidth;
       canvas.height = canvas.offsetHeight;
+      if(reduced)draw();
     };
     resize();
-    draw();
+    if(!reduced)draw();
     window.addEventListener("resize", resize);
     return () => { cancelAnimationFrame(animId); window.removeEventListener("resize", resize); };
   }, []);
-  return <canvas ref={canvasRef} className="absolute inset-0 w-full h-full pointer-events-none" />;
+  return <canvas aria-hidden="true" ref={canvasRef} className="absolute inset-0 w-full h-full pointer-events-none" />;
 }
 
 // ── CortexBanner ──────────────────────────────────────────────────────────
-const BRIEFINGS = [
-  "Memory layer is growing. Cortex has learned new context this session.",
-  "No scheduled conflicts detected. Optimal window for deep focus work.",
-  "AI utilization up this week. Cortex response time nominal.",
-  "Your workspace is synchronized across all modules.",
-  "All systems operational. Omniverse uptime holding at 100%.",
-];
-function CortexBanner({ user, now }) {
-  const hour = now.getHours();
-  const greeting = hour < 5 ? "Working late" : hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
-  const [briefing] = useState(() => BRIEFINGS[Math.floor(Math.random() * BRIEFINGS.length)]);
-  const sessionId = useRef(`OVS-${Date.now().toString(36).toUpperCase()}`);
-
+function CortexBanner({now,status,partial}) {
+  const hour=now.getHours();
+  const greeting=hour<5?"Working late":hour<12?"Good morning":hour<17?"Good afternoon":"Good evening";
+  const briefing=status==="loaded"?(partial?"Some record sources are incomplete; unavailable values are labelled.":"Retained workspace records loaded. No service uptime or provider performance measured."):status==="loading"?"Loading retained workspace records…":"Workspace record snapshot unavailable.";
   return (
     <motion.div
       initial={{ opacity: 0, y: -12 }}
@@ -120,12 +111,12 @@ function CortexBanner({ user, now }) {
           <div className="flex items-center gap-2">
             <motion.span
               className="w-1.5 h-1.5 rounded-full inline-block"
-              style={{ background: "#39FF14" }}
-              animate={{ boxShadow: ["0 0 3px #39FF14", "0 0 9px #39FF14", "0 0 3px #39FF14"] }}
+              style={{ background: "#00F0FF" }}
+              animate={{ boxShadow: ["0 0 3px #00F0FF", "0 0 9px #00F0FF", "0 0 3px #00F0FF"] }}
               transition={{ duration: 1.8, repeat: Infinity }}
             />
             <span className="font-mono text-[9px] tracking-[0.2em] text-slate-500 uppercase">
-              Cortex v2.5-Flash · Session {sessionId.current}
+              Cortex · Workspace records
             </span>
           </div>
           <div className="font-mono text-[10px] tabular-nums" style={{ color: "rgba(0,240,255,0.45)" }}>
@@ -138,7 +129,7 @@ function CortexBanner({ user, now }) {
         <div className="flex items-start justify-between gap-4">
           <div className="flex-1 min-w-0">
             <h1 className="font-heading text-2xl sm:text-3xl font-black tracking-tight mb-1">
-              {greeting}, <span style={{ color: "#00F0FF" }}>{user?.name?.split(" ")[0] || "User"}</span>.
+              {greeting}.
             </h1>
             <p className="text-sm text-slate-400 leading-relaxed max-w-md">
               <i className="fa-solid fa-wand-magic-sparkles text-[10px] mr-1.5" style={{ color: "#00F0FF" }} />
@@ -158,19 +149,17 @@ function CortexBanner({ user, now }) {
 }
 
 // ── StatCard with count-up ────────────────────────────────────────────────
-function StatCard({ label, value, numericValue, color, icon, delay = 0, sub, onClick }) {
-  const counted = useCountUp(numericValue ?? null, 700, delay * 1000 + 100);
-  const display = numericValue !== undefined ? (typeof value === "string" && value.includes("/")
-    ? `${counted}/${numericValue.total ?? numericValue}`
-    : counted)
-    : value;
-
+function StatCard({label,numericValue,total,color,icon,delay=0,sub,onClick}){
+  const counted=useCountUp(numericValue,700,delay*1000+100);
+  const known=numericValue!==null&&(total===undefined||total!==null);
+  const display=known?(total===undefined?counted??numericValue:`${counted??numericValue}/${total}`):"—";
+  const actual=known?(total===undefined?String(numericValue):`${numericValue}/${total}`):"Unavailable";
   return (
-    <motion.div
+    <motion.button type="button" aria-label={label+": "+ actual}
       initial={{ opacity: 0, y: 12, scale: 0.96 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={{ delay, duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-      className="glass-light rounded-2xl p-4 relative overflow-hidden cursor-pointer select-none"
+      className="glass-light rounded-2xl p-4 relative overflow-hidden cursor-pointer select-none text-left"
       style={{ border: `1px solid ${color}18` }}
       whileHover={{ scale: 1.03, borderColor: `${color}35`, transition: { duration: 0.14 } }}
       whileTap={{ scale: 0.97 }}
@@ -188,7 +177,7 @@ function StatCard({ label, value, numericValue, color, icon, delay = 0, sub, onC
       </div>
       <div className="font-heading text-2xl font-bold relative tabular-nums" style={{ color }}>{display}</div>
       {sub && <div className="text-[9px] font-mono text-slate-600 mt-0.5">{sub}</div>}
-    </motion.div>
+    </motion.button>
   );
 }
 
@@ -198,7 +187,7 @@ function QuickApp({ app, onClick, delay, onRemove, editing }) {
     <motion.div className="relative" initial={{ opacity: 0, scale: 0.7 }} animate={{ opacity: 1, scale: 1 }}
       transition={{ delay, duration: 0.22, ease: [0.22, 1, 0.36, 1] }}>
       <motion.button
-        data-testid={`quick-${app.id}`}
+        data-testid={`quick-${app.id}`} aria-label={"Open "+app.name}
         onClick={onClick}
         whileHover={{ scale: 1.08, y: -2 }}
         whileTap={{ scale: 0.88 }}
@@ -211,7 +200,7 @@ function QuickApp({ app, onClick, delay, onRemove, editing }) {
       {editing && (
         <motion.button
           initial={{ scale: 0 }} animate={{ scale: 1 }}
-          onClick={(e) => { e.stopPropagation(); onRemove(app.id); }}
+          aria-label={"Remove "+app.name} onClick={(e) => { e.stopPropagation(); onRemove(app.id); }}
           className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full flex items-center justify-center"
           style={{ background: "#FF003C", border: "1px solid rgba(255,0,60,0.4)", zIndex: 10 }}
         >
@@ -227,7 +216,7 @@ function ActivityTooltip({ active, payload }) {
   if (!active || !payload?.length) return null;
   return (
     <div style={{ background: "rgba(6,8,18,0.97)", border: "1px solid rgba(0,240,255,0.2)", borderRadius: 10, padding: "6px 12px", fontFamily: "'JetBrains Mono',monospace", fontSize: 11, color: "#00F0FF" }}>
-      {Math.round(payload[0].value)} events
+      {payload[0].payload?.date}: {Number.isSafeInteger(payload[0].value)?payload[0].value:"—"} retained records created
     </div>
   );
 }
@@ -236,7 +225,7 @@ function ActivityTooltip({ active, payload }) {
 function ProgressBar({ pct, color = "#00F0FF" }) {
   return (
     <div className="mt-3 h-1.5 rounded-full overflow-hidden" style={{ background: "rgba(255,255,255,0.05)" }}>
-      <motion.div className="h-full rounded-full" initial={{ width: 0 }} animate={{ width: `${pct}%` }}
+      <motion.div className="h-full rounded-full" initial={{ width: 0 }} animate={{ width: `${pct??0}%` }}
         transition={{ duration: 0.9, ease: [0.22, 1, 0.36, 1], delay: 0.3 }}
         style={{ background: `linear-gradient(90deg, ${color}, #39FF14)` }} />
     </div>
@@ -244,20 +233,15 @@ function ProgressBar({ pct, color = "#00F0FF" }) {
 }
 
 // ── StatusRow ─────────────────────────────────────────────────────────────
-function StatusRow({ name, uptime, delay }) {
-  return (
-    <motion.div initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={{ delay, duration: 0.2 }}
-      className="flex items-center justify-between py-1.5" style={{ borderBottom: "1px solid rgba(255,255,255,0.04)" }}>
-      <span className="text-sm text-slate-300">{name}</span>
-      <div className="flex items-center gap-2">
-        <motion.span className="w-1.5 h-1.5 rounded-full" style={{ background: "#39FF14" }}
-          animate={{ boxShadow: ["0 0 4px #39FF14aa", "0 0 10px #39FF14", "0 0 4px #39FF14aa"] }}
-          transition={{ duration: 2, repeat: Infinity }} />
-        <span className="font-mono text-xs" style={{ color: "#39FF14" }}>ONLINE</span>
-        <span className="text-slate-600 font-mono text-xs">{uptime}%</span>
-      </div>
-    </motion.div>
-  );
+function StatusRow({name,status,delay}){
+  const color=status==="complete"?"#39FF14":status==="capped"?"#FCEE09":"#94A3B8";
+  const label=status==="complete"?"Records read":status==="capped"?"History capped":"Unavailable";
+  return <motion.div initial={{opacity:0,x:-6}} animate={{opacity:1,x:0}} transition={{delay,duration:0.2}} className="flex items-center justify-between py-1.5" style={{borderBottom:"1px solid rgba(255,255,255,0.04)"}}>
+    <span className="text-sm text-slate-300">{name}</span><div className="flex items-center gap-2">
+      <motion.span aria-hidden="true" className="w-1.5 h-1.5 rounded-full" style={{background:color}} animate={{boxShadow:[`0 0 4px ${color}aa`,`0 0 10px ${color}`,`0 0 4px ${color}aa`]}} transition={{duration:2,repeat:Infinity}}/>
+      <span className="font-mono text-xs" style={{color}}>{label}</span>
+    </div>
+  </motion.div>;
 }
 
 // ── Focus item ────────────────────────────────────────────────────────────
@@ -278,51 +262,17 @@ function FocusItem({ text, tag, color, icon, delay }) {
 }
 
 // ── AI Intelligence panel ─────────────────────────────────────────────────
-function AIIntelligencePanel({ stats, delay = 0.44 }) {
-  const providers = [
-    { name: "Gemini 2.5 Flash", role: "Primary", color: "#00F0FF", pct: 72 },
-    { name: "Groq (Fallback)",  role: "Fallback", color: "#CF9EFF", pct: 18 },
-    { name: "Cerebras",         role: "Burst",    color: "#FCEE09", pct: 10 },
-  ];
-  return (
-    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
-      transition={{ delay, duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-      className="glass-light rounded-2xl p-5" style={{ border: "1px solid rgba(0,240,255,0.07)" }}>
-      <div className="mono-label text-[10px] mb-0.5">// AI Intelligence</div>
-      <h3 className="font-heading text-lg font-bold mb-3">Cortex Status</h3>
-
-      <div className="space-y-2.5">
-        {providers.map((p, i) => (
-          <motion.div key={p.name} initial={{ opacity: 0, x: -4 }} animate={{ opacity: 1, x: 0 }}
-            transition={{ delay: delay + 0.06 + i * 0.05, duration: 0.2 }}>
-            <div className="flex items-center justify-between mb-1">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs text-slate-300 font-medium">{p.name}</span>
-                <span className="font-mono text-[8px] px-1.5 py-0.5 rounded"
-                  style={{ background: `${p.color}10`, color: p.color, border: `1px solid ${p.color}20` }}>{p.role}</span>
-              </div>
-              <span className="font-mono text-[10px]" style={{ color: p.color }}>{p.pct}%</span>
-            </div>
-            <div className="h-1 rounded-full overflow-hidden" style={{ background: "rgba(255,255,255,0.05)" }}>
-              <motion.div className="h-full rounded-full" initial={{ width: 0 }} animate={{ width: `${p.pct}%` }}
-                transition={{ delay: delay + 0.15 + i * 0.06, duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
-                style={{ background: p.color }} />
-            </div>
-          </motion.div>
-        ))}
-      </div>
-
-      <div className="mt-3 pt-3 flex items-center justify-between" style={{ borderTop: "1px solid rgba(255,255,255,0.05)" }}>
-        <span className="text-[10px] font-mono text-slate-500">{stats.messages ?? 0} queries this session</span>
-        <div className="flex items-center gap-1">
-          <motion.span className="w-1.5 h-1.5 rounded-full" style={{ background: "#39FF14" }}
-            animate={{ boxShadow: ["0 0 3px #39FF14", "0 0 8px #39FF14", "0 0 3px #39FF14"] }}
-            transition={{ duration: 2, repeat: Infinity }} />
-          <span className="font-mono text-[9px]" style={{ color: "#39FF14" }}>NOMINAL</span>
-        </div>
-      </div>
-    </motion.div>
-  );
+function AIIntelligencePanel({totals,delay=0.44}){
+ const measured=[{name:"Chat messages",value:totals.messages??null,color:"#00F0FF"},{name:"Cortex memories",value:totals.memories??null,color:"#CF9EFF"}];
+ const sum=measured.every(p=>p.value!==null)?measured.reduce((n,p)=>n+p.value,0):null;
+ return <motion.div initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} transition={{delay,duration:0.32,ease:[0.22,1,0.36,1]}} className="glass-light rounded-2xl p-5" style={{border:"1px solid rgba(0,240,255,0.07)"}}>
+   <div className="mono-label text-[10px] mb-0.5">// AI workspace</div><h3 className="font-heading text-lg font-bold mb-3">Retained records</h3>
+   {measured.map((p,i)=><motion.div key={p.name} initial={{opacity:0,x:-4}} animate={{opacity:1,x:0}} transition={{delay:delay+0.06+i*0.05,duration:0.2}} className="mb-3">
+     <div className="flex items-center justify-between mb-1"><span className="text-xs text-slate-300">{p.name}</span><span className="font-mono text-xs" style={{color:p.color}}>{p.value??"—"}</span></div>
+     <div className="h-1 rounded-full overflow-hidden" style={{background:"rgba(255,255,255,0.05)"}}><motion.div className="h-full rounded-full" initial={{width:0}} animate={{width:`${sum>0?p.value/sum*100:0}%`}} transition={{duration:0.7}} style={{background:p.color}}/></div>
+   </motion.div>)}
+   <p className="text-[10px] font-mono text-slate-500">Record mix only. Provider usage and model health are not measured.</p>
+ </motion.div>;
 }
 
 // ── App picker modal ──────────────────────────────────────────────────────
@@ -341,7 +291,7 @@ function AppPickerModal({ current, onSave, onClose }) {
         <div className="flex items-center justify-between p-4" style={{ borderBottom: "1px solid rgba(255,255,255,0.07)" }}>
           <div>
             <div className="mono-label text-[9px]">// Quick Launch</div>
-            <h3 className="font-heading text-lg font-bold">Customize Apps</h3>
+            <h3 className="font-heading text-lg font-bold">Customize Apps</h3><p className="text-[10px] text-slate-400">Current account session only.</p>
           </div>
           <button onClick={onClose} className="neon-btn !py-1 !px-2.5"><i className="fa-solid fa-xmark text-xs" /></button>
         </div>
@@ -369,79 +319,103 @@ function AppPickerModal({ current, onSave, onClose }) {
   );
 }
 
-// ── Constants ─────────────────────────────────────────────────────────────
-const SERVICES = [
-  { name: "AI Cortex",    uptime: 99.9  },
-  { name: "Memory Layer", uptime: 99.7  },
-  { name: "Network Mesh", uptime: 100.0 },
-  { name: "Storage Pool", uptime: 98.8  },
-];
-
-const TODAY_FOCUS = [
-  { text: "Review AI model integrations",  tag: "Dev",   color: "#00F0FF", icon: "fa-code"        },
-  { text: "Update project roadmap notes",  tag: "Notes", color: "#FCEE09", icon: "fa-note-sticky" },
-  { text: "Weekly sync — 3:00 PM",         tag: "Event", color: "#FF003C", icon: "fa-calendar"    },
-  { text: "Deploy v2.1 final build",       tag: "Task",  color: "#39FF14", icon: "fa-list-check"  },
-];
-
 // ── Dashboard ─────────────────────────────────────────────────────────────
 export default function Dashboard() {
-  const { user, openApp } = useOS();
-  const [stats, setStats]             = useState({});
-  const [now, setNow]                 = useState(new Date());
-  const [quickIds, setQuickIds]       = useState(getQuickApps);
-  const [editingQuick, setEditingQuick] = useState(false);
-  const [showPicker, setShowPicker]   = useState(false);
+  const {openApp}=useOS();
+  const [recordSnapshot,setSnapshot]=useState(null),[requestStatus,setStatus]=useState("loading");
+  const [now,setNow]=useState(()=>new Date());
+  const [quickIds,setQuickIds]=useState(()=>getQuickApps(getAuthToken()));
+  const [editingQuick,setEditingQuick]=useState(false),[showPicker,setShowPicker]=useState(false);
+  const mounted=useRef(false),scope=useRef(getAuthToken()),request=useRef(null);
+  const requestedDate=localDateKey(now);
+  const snapshot=recordSnapshot?.focus.date===requestedDate&&scope.current===getAuthToken()?recordSnapshot:null;
+  const status=requestStatus==="loaded"&&!snapshot?"loading":requestStatus;
+  const dateRef=useRef(requestedDate);
+  const load=useCallback(async(dateKey)=>{
+    request.current?.abort();
+    const token=scope.current;
+    setSnapshot(null);
+    if(!token||getAuthToken()!==token){setStatus("unavailable");return;}
+    const ctrl=new AbortController();request.current=ctrl;setStatus("loading");
+    const current=()=>mounted.current&&request.current===ctrl&&!ctrl.signal.aborted&&scope.current===token&&getAuthToken()===token;
+    try{
+      const result=normalizeDashboard(await dashboardSnapshot(dateKey,token,ctrl.signal),dateKey);
+      if(current()){setSnapshot(result);setStatus("loaded");}
+    }catch{if(current()){setSnapshot(null);setStatus("unavailable");}}
+  },[]);
+  useEffect(()=>{
+    mounted.current=true;scope.current=getAuthToken();load(dateRef.current);
+    const timer=setInterval(()=>setNow(new Date()),1000);
+    const auth=()=>{
+      const next=getAuthToken();if(scope.current===next)return;
+      request.current?.abort();scope.current=next;clearQuickApps();
+      setQuickIds(getQuickApps(next));setEditingQuick(false);setShowPicker(false);
+      setSnapshot(null);load(dateRef.current);
+    };
+    window.addEventListener("omniverse:auth-changed",auth);window.addEventListener("storage",auth);
+    return()=>{mounted.current=false;request.current?.abort();clearInterval(timer);window.removeEventListener("omniverse:auth-changed",auth);window.removeEventListener("storage",auth);};
+  },[load]);
+  useEffect(()=>{if(dateRef.current!==requestedDate){dateRef.current=requestedDate;load(requestedDate);}},[requestedDate,load]);
 
-  useEffect(() => {
-    analytics().then(setStats).catch(() => {});
-    const t = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(t);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const saveQuick = (ids) => { setQuickIds(ids); localStorage.setItem(LS_QUICK, JSON.stringify(ids)); };
-  const removeQuickApp = (id) => saveQuick(quickIds.filter(x => x !== id));
-
-  const completionPct  = stats.tasks ? Math.round((stats.tasks_done / stats.tasks) * 100) : 0;
-  const quickApps      = quickIds.map(id => APP_META.find(a => a.id === id)).filter(Boolean).slice(0, 10);
-  const pctColor       = completionPct >= 80 ? "#39FF14" : completionPct >= 40 ? "#FCEE09" : "#FF003C";
-
-  const STATS = [
-    { label: "Notes",    value: stats.notes ?? 0,                          numericValue: stats.notes ?? 0,       color: "#FCEE09", icon: "fa-note-sticky", sub: "documents", onClick: () => openApp("notes")    },
-    { label: "Tasks",    value: `${stats.tasks_done ?? 0}/${stats.tasks ?? 0}`, numericValue: stats.tasks_done ?? 0, color: "#00F0FF", icon: "fa-list-check",  sub: "completed", onClick: () => openApp("tasks")    },
-    { label: "Events",   value: stats.events ?? 0,                         numericValue: stats.events ?? 0,      color: "#FF003C", icon: "fa-calendar",    sub: "scheduled", onClick: () => openApp("calendar") },
-    { label: "Memories", value: stats.memories ?? 0,                       numericValue: stats.memories ?? 0,    color: "#C778DD", icon: "fa-brain",        sub: "stored",    onClick: () => openApp("memory")   },
+  const saveQuick=ids=>{
+    const token=scope.current;if(!token||token!==getAuthToken())return;
+    const valid=normalizeQuick(ids);quickSession={scope:token,ids:valid};setQuickIds(valid);
+  };
+  const removeQuickApp=id=>saveQuick(quickIds.filter(x=>x!==id));
+  const totals=snapshot?.totals??{};
+  const tasks=snapshot?.tasks;
+  const completionPct=completionPercent(tasks);
+  const quickApps=quickIds.map(id=>APP_META.find(a=>a.id===id)).filter(Boolean);
+  const pctColor=completionPct===null?"#64748B":completionPct>=80?"#39FF14":completionPct>=40?"#FCEE09":"#FF003C";
+  const STATS=[
+    {label:"Notes",numericValue:totals.notes??null,color:"#FCEE09",icon:"fa-note-sticky",sub:"retained",onClick:()=>openApp("notes")},
+    {label:"Tasks",numericValue:tasks?.done??null,total:tasks?.total??null,color:"#00F0FF",icon:"fa-list-check",sub:"completed / retained",onClick:()=>openApp("tasks")},
+    {label:"Events",numericValue:totals.events??null,color:"#FF003C",icon:"fa-calendar",sub:"retained",onClick:()=>openApp("calendar")},
+    {label:"Memories",numericValue:totals.memories??null,color:"#C778DD",icon:"fa-brain",sub:"stored",onClick:()=>openApp("memory")},
   ];
+  const sourceStatus=metric=>snapshot?.sources[metric]??"unavailable";
+  const partial=!!snapshot&&(Object.values(snapshot.totals).some(v=>v===null)||snapshot.period===null||snapshot.tasks===null||
+    [snapshot.focus.tasks.status,snapshot.focus.events.status].some(v=>v!=="complete"));
 
   return (
     <div className="w-full h-full overflow-y-auto p-4 sm:p-6 text-white scrollbar-none" data-testid="dashboard-app">
 
       {/* Cinematic Cortex Banner */}
-      <CortexBanner user={user} now={now} />
+      <CortexBanner now={now} status={status} partial={partial} />
+      <div className="flex flex-wrap gap-3 items-center mb-4 text-xs text-slate-400">
+        <button type="button" onClick={()=>load(requestedDate)} className="neon-btn">Refresh</button>
+        <span role="status">{status==="loading"?"Loading workspace records":status==="unavailable"?"Workspace snapshot unavailable":partial?"Partial retained-record snapshot":"Retained-record snapshot loaded"}</span>
+        {snapshot&&<span>Snapshot {snapshot.asOf} (UTC)</span>}
+      </div>
 
       {/* Stat cards — clickable, with count-up animation */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5">
         {STATS.map((s, i) => <StatCard key={s.label} {...s} delay={i * 0.07} />)}
       </div>
 
-      {/* Row 2: Today's Focus + Activity Chart */}
+      {/* Row 2: Open work and dated events + Activity Chart */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-        {/* Today's Focus */}
+        {/* Open work and dated events */}
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.28, duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
           className="glass-light rounded-2xl p-5 md:col-span-2" style={{ border: "1px solid rgba(255,255,255,0.05)" }}>
           <div className="flex items-center justify-between mb-3">
             <div>
               <div className="mono-label text-[10px]">// Cortex</div>
-              <h3 className="font-heading text-lg font-bold">Today's Focus</h3>
+              <h3 className="font-heading text-lg font-bold">Open work and dated events</h3>
             </div>
             <span className="text-[9px] font-mono px-2 py-1 rounded-lg"
               style={{ background: "rgba(0,240,255,0.08)", color: "#00F0FF" }}>
-              {now.toLocaleDateString(undefined, { weekday: "long" })}
+              {requestedDate}
             </span>
           </div>
           <div className="space-y-1.5">
-            {TODAY_FOCUS.map((f, i) => <FocusItem key={i} {...f} delay={0.32 + i * 0.05} />)}
+            <div className="font-mono text-[10px] text-slate-500">Open tasks (up to four; not due-date ranked)</div>
+            {snapshot?.focus.tasks.items.map((f,i)=><FocusItem key={f.id} text={f.title} tag={f.state==="doing"?"Doing":"Todo"} color="#39FF14" icon="fa-list-check" delay={0.32+i*0.04}/>)}
+            {snapshot?.focus.tasks.status==="complete"&&snapshot.focus.tasks.items.length===0?<p className="text-xs text-slate-400">No open tasks returned.</p>:snapshot?.focus.tasks.status!=="complete"&&<p data-testid="dashboard-task-focus-status" className="text-xs text-slate-400">Open task list {snapshot?.focus.tasks.status??"unavailable"}.</p>}
+            <div className="font-mono text-[10px] text-slate-500 mt-3">Events dated {requestedDate} (time as recorded)</div>
+            {snapshot?.focus.events.items.map((f,i)=><FocusItem key={f.id} text={f.title} tag={f.time??"No time"} color="#FF003C" icon="fa-calendar" delay={0.32+i*0.04}/>)}
+            {snapshot?.focus.events.status==="complete"&&snapshot.focus.events.items.length===0?<p className="text-xs text-slate-400">No events recorded for this date.</p>:snapshot?.focus.events.status!=="complete"&&<p data-testid="dashboard-event-focus-status" className="text-xs text-slate-400">Event list {snapshot?.focus.events.status??"unavailable"}.</p>}
           </div>
         </motion.div>
 
@@ -453,7 +427,7 @@ export default function Dashboard() {
           <h3 className="font-heading text-lg font-bold mb-2">14-day trend</h3>
           <div className="h-28">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={fakeActivity} margin={{ top: 2, right: 2, bottom: 0, left: -24 }}>
+              <AreaChart data={snapshot?.days??[]} margin={{ top: 2, right: 2, bottom: 0, left: -24 }}>
                 <defs>
                   <linearGradient id="actGrad3" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#00F0FF" stopOpacity={0.45} />
@@ -462,12 +436,12 @@ export default function Dashboard() {
                 </defs>
                 <Tooltip content={<ActivityTooltip />} cursor={{ stroke: "rgba(0,240,255,0.18)", strokeWidth: 1 }} />
                 <Area dataKey="y" stroke="#00F0FF" fill="url(#actGrad3)" strokeWidth={1.8} dot={false}
-                  isAnimationActive animationDuration={1200} />
+                  isAnimationActive={!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches} animationDuration={1200} />
               </AreaChart>
             </ResponsiveContainer>
           </div>
           <div className="mt-2 text-[10px] font-mono text-slate-500">
-            +{stats.messages ?? 0} AI queries this period
+            {snapshot?.period==null?"14-day total unavailable":snapshot.period+" retained records created · UTC"}
           </div>
         </motion.div>
       </div>
@@ -486,11 +460,11 @@ export default function Dashboard() {
             </div>
             <div className="flex gap-1.5">
               {editingQuick && (
-                <button onClick={() => setShowPicker(true)} className="neon-btn !py-1 !px-2 text-[10px]">
+                <button aria-label="Add quick launch apps" onClick={() => setShowPicker(true)} className="neon-btn !py-1 !px-2 text-[10px]">
                   <i className="fa-solid fa-plus" />
                 </button>
               )}
-              <button onClick={() => setEditingQuick(e => !e)} className="neon-btn !py-1 !px-2 text-[10px]"
+              <button aria-label={editingQuick?"Finish quick launch editing":"Edit quick launch"} onClick={() => setEditingQuick(e => !e)} className="neon-btn !py-1 !px-2 text-[10px]"
                 style={editingQuick ? { borderColor: "rgba(0,240,255,0.4)", color: "#00F0FF" } : {}}>
                 <i className={`fa-solid ${editingQuick ? "fa-check" : "fa-pen"} text-[9px]`} />
               </button>
@@ -509,12 +483,13 @@ export default function Dashboard() {
           transition={{ delay: 0.4, duration: 0.3 }}
           className="glass-light rounded-2xl p-5" style={{ border: "1px solid rgba(255,255,255,0.05)" }}>
           <div className="mono-label text-[10px] mb-0.5">// System Status</div>
-          <h3 className="font-heading text-lg font-bold mb-3">All systems nominal</h3>
-          {SERVICES.map((s, i) => <StatusRow key={s.name} name={s.name} uptime={s.uptime} delay={0.42 + i * 0.06} />)}
+          <h3 className="font-heading text-lg font-bold mb-3">Record sources</h3>
+          {[["notes","Notes"],["tasks","Tasks"],["events","Events"],["memories","Cortex memories"],["messages","Chat messages"]].map(([key,name],i)=><StatusRow key={key} name={name} status={sourceStatus(key)} delay={0.42+i*0.06}/>)}
+          <p className="text-[10px] font-mono text-slate-500 mt-2">Service uptime is not measured here.</p>
         </motion.div>
 
         {/* AI Intelligence */}
-        <AIIntelligencePanel stats={stats} delay={0.44} />
+        <AIIntelligencePanel totals={totals} delay={0.44} />
       </div>
 
       {/* Row 4: Productivity score */}
@@ -524,14 +499,14 @@ export default function Dashboard() {
         <div className="flex items-start justify-between gap-4">
           <div className="flex-1">
             <div className="mono-label text-[10px] mb-0.5">// Workspace Analytics</div>
-            <h3 className="font-heading text-lg font-bold mb-2">Productivity Score</h3>
+            <h3 className="font-heading text-lg font-bold mb-2">Recorded task completion</h3>
             <div className="flex items-end gap-3">
               <div className="font-mono text-4xl font-bold tabular-nums" style={{ color: pctColor }}>
-                {completionPct}%
+                {completionPct===null?"—":completionPct+"%"}
               </div>
               <div className="mb-1">
                 <div className="text-xs text-slate-400">task completion</div>
-                <div className="text-[10px] font-mono text-slate-500">{stats.tasks_done ?? 0} of {stats.tasks ?? 0} done</div>
+                <div className="text-[10px] font-mono text-slate-500">{tasks?tasks.done+" of "+tasks.total+" done":"Task counts unavailable"}</div>
               </div>
             </div>
             <ProgressBar pct={completionPct} color={pctColor} />
@@ -542,11 +517,7 @@ export default function Dashboard() {
               <span className="font-mono text-[9px] text-slate-500 uppercase tracking-widest">Cortex</span>
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed max-w-xs text-right">
-              {completionPct >= 80
-                ? "Excellent progress. You're in the top 20% of your weekly average."
-                : completionPct >= 40
-                ? "Solid momentum — complete 2 more tasks to hit your daily goal."
-                : "Let's pick up the pace. Open Tasks to see your priorities."}
+              {tasks?(tasks.total===0?"No retained tasks; completion percentage is undefined.":tasks.open+" open tasks"+(tasks.other?"; "+tasks.other+" with other or unknown status":"")+". Not a productivity rating."):"Completion unavailable; no rating inferred."}
             </p>
           </div>
         </div>
