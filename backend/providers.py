@@ -719,7 +719,7 @@ class ProviderManager(AIProvider):
         data = resp.json()
         return data["choices"][0]["message"]["content"] or ""
 
-    async def generate_text_background(self, prompt: str, system: str = "", max_tokens: int = 1500) -> str:
+    async def generate_text_background(self, prompt: str, system: str = "", max_tokens: int = 1500, *, allow_synthetic: bool = True) -> str:
         """
         Non-streaming text generation for background tasks and fallback single-shot generation.
         Tries Cerebras → Groq → DeepSeek → Gemini → OpenRouter.
@@ -728,7 +728,7 @@ class ProviderManager(AIProvider):
         bg_order = ["cerebras", "groq", "deepseek", "gemini", "openrouter"]
         # Fast path: if no external cloud provider has a valid key configured, invoke Cortex Neural Engine immediately
         if not any(self._has_key(p) for p in bg_order):
-            return self._synthesize_neural_text(prompt, system)
+            return self._synthesize_neural_text(prompt, system) if allow_synthetic else ""
 
         for provider in bg_order:
             if not self._has_key(provider):
@@ -794,6 +794,9 @@ class ProviderManager(AIProvider):
                 else:
                     self.health[provider].mark_error()
                 last_error = e
+
+        if not allow_synthetic:
+            return ""  # A reviewable proposal must never use synthetic fallback text.
 
         # Fallback to litellm_complete if available
         try:

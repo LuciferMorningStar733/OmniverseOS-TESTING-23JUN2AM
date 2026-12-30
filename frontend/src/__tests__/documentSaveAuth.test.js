@@ -15,3 +15,10 @@ test("matching editor session reaches only local mock adapter without scope conf
  const config=adapter.mock.calls[0][0];
  expect(config.expectedAuthScope).toBeUndefined();expect(config.headers.Authorization).toBe("Bearer fixture-A");
 });
+test("Code Studio snapshot and proposal share real auth-bound request interceptor",async()=>{
+ const {codeStudioApi}=require("../lib/api");
+ setAuthToken("fixture-B");const adapter=jest.fn();api.defaults.adapter=adapter;
+ await expect(codeStudioApi.saveSnapshot({name:"local-fixture.js"},"fixture-A")).rejects.toThrow("Editor session changed");
+ await expect(codeStudioApi.propose({instruction:"local fixture"},"fixture-A")).rejects.toThrow("Editor session changed");
+ expect(adapter).not.toHaveBeenCalled();
+});

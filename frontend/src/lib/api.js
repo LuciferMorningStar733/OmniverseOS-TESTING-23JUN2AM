@@ -557,6 +557,10 @@ export const crud = (resource) => ({
 export const analytics = () => api.get("/analytics/summary").then((r) => r.data);
 export const analyticsActivity = () => api.get("/analytics/activity").then(r => r.data);
 export const workspaceHealth = () => api.get("/system/health").then(r => r.data);
+export const codeStudioApi = {
+  propose: (payload, scope, signal) => api.post("/ai/code-proposal",payload,{expectedAuthScope:scope,signal}).then(r=>r.data),
+  saveSnapshot: (payload, scope) => api.post("/workspace-files",payload,{expectedAuthScope:scope}).then(r=>r.data),
+};
 export const workspaceFiles = {
   list: (parent="root", offset=0) => api.get("/workspace-files",{params:{parent,offset}}).then(r=>r.data),
   create: (payload) => api.post("/workspace-files",payload).then(r=>r.data),

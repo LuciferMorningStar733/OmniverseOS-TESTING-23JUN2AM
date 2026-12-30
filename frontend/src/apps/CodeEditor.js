@@ -1,7 +1,9 @@
 import React, { useState, useRef, useCallback, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import * as SelectPrimitive from "@radix-ui/react-select";
-import { aiApi } from "../lib/api";
+import { codeStudioApi, getAuthToken } from "../lib/api";
+import { MAX_CODE, staticCheck, snapshotName, prepareCodeSnapshot, verifyProposal } from "../lib/codeStudio";
+import { verifyWriteReceipt } from "../lib/workspaceFiles";
 
 /* ── CyberSelect — fixed Radix UI (no invalid render props) ─────────────── */
 function CyberSelect({ value, onValueChange, options, placeholder, small }) {
@@ -76,7 +78,7 @@ const THEMES = [
 
 const STARTERS = {
   javascript:`// OmniverseOS Code Editor — JavaScript
-// Press ▶ Run or ⌘↵ to execute (sandboxed)
+// Press Check syntax or ⌘↵ to validate without executing
 
 function fibonacci(n) {
   if (n < 2) return n;
@@ -88,7 +90,7 @@ console.log("Fibonacci sequence:", result);
 console.log("Sum:", result.reduce((a, b) => a + b, 0));
 console.log("Golden ratio ≈", (fibonacci(20) / fibonacci(19)).toFixed(6));
 `,
-  python:`# Python — syntax preview only (sandbox executes JS)
+  python:`# Python — edit and save; no runtime is connected
 def fibonacci(n):
     if n < 2:
         return n
@@ -124,7 +126,7 @@ console.log(greet(user));
   </head>
   <body>
     <h1>Hello from OmniverseOS</h1>
-    <p>HTML preview mode — CSS & JS supported.</p>
+    <p>HTML source example — no live preview or runtime.</p>
   </body>
 </html>`,
   css:`/* OmniverseOS CSS Theme */
@@ -164,7 +166,7 @@ body {
   }
 }`,
   bash:`#!/bin/bash
-# OmniverseOS — shell preview
+# OmniverseOS — illustrative shell source, not live system telemetry
 
 echo "=== OmniverseOS System Info ==="
 echo "OS: OmniverseOS v2.0"
@@ -194,178 +196,131 @@ export default function CodeEditor() {
   const [theme,   setTheme]   = useState("cyber");
   const [code,    setCode]    = useState(STARTERS.javascript);
   const [output,  setOutput]  = useState([]);
-  const [running, setRunning] = useState(false);
   const [consoleH, setConsoleH] = useState(190);
   const [aiPrompt, setAiPrompt] = useState("");
-  const [aiLoading, setAiLoading] = useState(false);
-  const textareaRef = useRef(null);
-  const workerRef = useRef(null);
-  const timeoutRef = useRef(null);
-
+  const [includeSource,setIncludeSource]=useState(false);
+  const [aiLoading,setAiLoading]=useState(false);
+  const [proposal,setProposal]=useState(null);
+  const [undo,setUndo]=useState(null);
+  const [saving,setSaving]=useState(false);
+  const [pending,setPending]=useState(null);
+  const [saved,setSaved]=useState(null);
+  const [fileName,setFileName]=useState(()=>snapshotName("javascript"));
+  const textareaRef = useRef(null), gutterRef=useRef(null);
+  const scope=useRef(getAuthToken()), mounted=useRef(false), generation=useRef(0), aiLock=useRef(null),saveLock=useRef(false);
+  const drafts=useRef({}), current=useRef({lang,code});
+  current.current={lang,code};
   const activeLang = LANGS.find(l=>l.value===lang);
-
-  useEffect(() => {
-    return () => {
-      if (workerRef.current) workerRef.current.terminate();
-      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+  const valid=useCallback(()=>mounted.current&&!!scope.current&&scope.current===getAuthToken(),[]);
+  const bumpGeneration=useCallback(()=>{generation.current+=1;},[]);
+  useEffect(()=>{
+    mounted.current=true;
+    const invalidate=()=>{
+      bumpGeneration();aiLock.current?.abort();aiLock.current=null; saveLock.current=false;
+      scope.current=getAuthToken();drafts.current={};
+      setLang("javascript");setCode(STARTERS.javascript);setProposal(null);setUndo(null);setSaved(null);
+      setPending(null);setSaving(false);setAiLoading(false);setAiPrompt("");setIncludeSource(false);
+      setFileName(snapshotName("javascript"));setOutput([]);
     };
-  }, []);
-
+    const auth=()=>{if(scope.current!==getAuthToken())invalidate();};
+    window.addEventListener("omniverse:auth-changed",auth);window.addEventListener("storage",auth);
+    return ()=>{mounted.current=false;bumpGeneration();aiLock.current?.abort();aiLock.current=null;
+      window.removeEventListener("omniverse:auth-changed",auth);window.removeEventListener("storage",auth);};
+  },[bumpGeneration]);
+  const editCode=useCallback(next=>{
+    setCode(next.slice(0,MAX_CODE));setOutput([]);setUndo(null);
+  },[]);
   const handleLangChange = useCallback((next) => {
-    setLang(next);
-    setCode(STARTERS[next]??"");
-    setOutput([]);
-  }, []);
+    if(next===lang || saving)return;
+    drafts.current[lang]={code,fileName,saved};
+    aiLock.current?.abort();aiLock.current=null;setAiLoading(false);
+    const draft=drafts.current[next];
+    setLang(next);setCode(draft?.code??STARTERS[next]??"");
+    setFileName(draft?.fileName??snapshotName(next));setSaved(draft?.saved??null);
+    setProposal(null);setUndo(null);setOutput([]);
+  }, [lang,code,fileName,saved,saving]);
 
   const run = useCallback(() => {
-    if (lang !== "javascript") {
-      setOutput([{ type:"info", text:`Live execution is JS-only. Showing ${activeLang?.label||lang} syntax preview.` }]);
-      return;
-    }
-    if (workerRef.current) {
-      workerRef.current.terminate();
-      workerRef.current = null;
-    }
-    if (timeoutRef.current) {
-      clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
+    setOutput([staticCheck(code,lang)]);
+  }, [code,lang]);
 
-    setRunning(true);
-    setOutput([]);
-
-    const workerScript = `
-      self.onmessage = function(e) {
-        var code = e.data;
-        var serialize = function(x) {
-          if (typeof x === "object" && x !== null) {
-            try { return JSON.stringify(x, null, 2); } catch (_) { return String(x); }
-          }
-          return String(x);
-        };
-        console.log = function() {
-          var args = Array.prototype.slice.call(arguments);
-          self.postMessage({ type: "log", text: args.map(serialize).join(" ") });
-        };
-        console.warn = function() {
-          var args = Array.prototype.slice.call(arguments);
-          self.postMessage({ type: "warn", text: args.map(serialize).join(" ") });
-        };
-        console.error = function() {
-          var args = Array.prototype.slice.call(arguments);
-          self.postMessage({ type: "error", text: args.map(serialize).join(" ") });
-        };
-        console.info = function() {
-          var args = Array.prototype.slice.call(arguments);
-          self.postMessage({ type: "info", text: args.map(serialize).join(" ") });
-        };
-        try {
-          var fn = new Function(code);
-          var result = fn();
-          if (result !== undefined) {
-            self.postMessage({ type: "return", text: serialize(result) });
-          }
-          self.postMessage({ type: "_complete" });
-        } catch (err) {
-          self.postMessage({ type: "error", text: err && err.message ? err.message : String(err) });
-          self.postMessage({ type: "_complete" });
-        }
-      };
-    `;
-
-    const logs = [];
-    const blob = new Blob([workerScript], { type: "application/javascript" });
-    const blobUrl = URL.createObjectURL(blob);
-    const worker = new Worker(blobUrl);
-    workerRef.current = worker;
-
-    const cleanup = () => {
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-        timeoutRef.current = null;
+  const saveSnapshot=useCallback(async(retry=false)=>{
+    if(!valid()||saveLock.current)return;
+    if(pending&&!retry){setOutput([{type:"warn",text:"Retry the previous uncertain snapshot first."}]);return;}
+    const token=scope.current,epoch=generation.current;saveLock.current=true;setSaving(true);
+    let record=retry?pending:null;
+    const scopeStillCurrent=()=>valid()&&scope.current===token&&generation.current===epoch;
+    try{
+      if(!record)record={prepared:await prepareCodeSnapshot(code,lang,fileName),code,lang,name:fileName};
+      if(!scopeStillCurrent())return;
+      const receipt=verifyWriteReceipt(await codeStudioApi.saveSnapshot(record.prepared.request,token),record.prepared);
+      if(!scopeStillCurrent())return;
+      setPending(null);
+      if(current.current.lang===record.lang)setSaved({code:record.code,name:record.name,id:receipt.id});
+      setOutput([{type:"info",text:"Snapshot stored and checksum-verified: "+receipt.name+". Open File Manager to download it."}]);
+    }catch{
+      if(scopeStillCurrent()){
+        if(record)setPending(record);
+        setOutput([{type:"error",text:record?"No verified save receipt. Retry the same snapshot without creating duplicates.":"Snapshot could not be prepared. Check the filename and browser support."}]);
       }
-      URL.revokeObjectURL(blobUrl);
-      setRunning(false);
-    };
-
-    worker.onmessage = (e) => {
-      const data = e.data;
-      if (data.type === "_complete") {
-        cleanup();
-        if (logs.length === 0) {
-          setOutput([{ type: "info", text: "Executed successfully — no output." }]);
-        }
-        return;
-      }
-      logs.push(data);
-      setOutput([...logs]);
-    };
-
-    worker.onerror = (err) => {
-      logs.push({ type: "error", text: err.message || "Execution error in sandbox worker" });
-      setOutput([...logs]);
-      cleanup();
-    };
-
-    timeoutRef.current = setTimeout(() => {
-      if (workerRef.current) {
-        workerRef.current.terminate();
-        workerRef.current = null;
-      }
-      logs.push({ type: "error", text: "Execution timed out (5s limit exceeded)." });
-      setOutput([...logs]);
-      cleanup();
-    }, 5000);
-
-    worker.postMessage(code);
-  }, [code, lang, activeLang]);
+    }finally{if(scopeStillCurrent()){saveLock.current=false;setSaving(false);}}
+  },[valid,pending,code,lang,fileName]);
 
   const askCortex = useCallback(async () => {
-    const prompt = aiPrompt.trim();
-    if (!prompt || aiLoading) return;
-    setAiLoading(true);
-    setAiPrompt("");
-    setCode("// Cortex is writing your code…");
-    const abortCtrl = new AbortController();
-    let streamed = "";
-    try {
-      await aiApi.chatStreamResilient(
-        {
-          session_id: "code-agent",
-          message: prompt,
-          model: "gemini-2.5-flash",
-          preferred_provider: "gemini",
-          mode: "chat",
-          history: [],
-          system: "You are Cortex, an expert developer. Output ONLY raw executable JavaScript code based on the user's request. No markdown, no HTML, no code fences, no explanations — just the raw code.",
-        },
-        (delta) => {
-          streamed += delta;
-          setCode(streamed);
-        },
-        null,
-        abortCtrl.signal,
-      );
-    } catch (err) {
-      if (err.name !== "AbortError") {
-        setOutput([{ type: "error", text: `Cortex Code Agent: ${err.message}` }]);
-        setCode("");
-      }
-    } finally {
-      setAiLoading(false);
+    const prompt=aiPrompt.trim();
+    if(!prompt||!valid()||aiLock.current)return;
+    const ctrl=new AbortController(),token=scope.current,base=code,language=lang,epoch=generation.current;
+    aiLock.current=ctrl;setAiLoading(true);setProposal(null);
+    const stillCurrent=()=>valid()&&scope.current===token&&generation.current===epoch&&aiLock.current===ctrl&&!ctrl.signal.aborted;
+    try{
+      const result=await codeStudioApi.propose({language,instruction:prompt,source:includeSource?base:null},token,ctrl.signal);
+      if(!stillCurrent())return;
+      const revised=verifyProposal(result,language);
+      setProposal({code:revised,base,language});
+      setOutput([{type:"info",text:"Draft received for review. Nothing has been applied or executed."}]);
+    }catch{
+      if(stillCurrent())setOutput([{type:"error",text:"No usable code proposal received. Your editor is unchanged."}]);
+    }finally{if(stillCurrent()){aiLock.current=null;setAiLoading(false);}}
+  },[aiPrompt,valid,code,lang,includeSource]);
+
+  const applyProposal=()=>{
+    if(!proposal||proposal.base!==code||proposal.language!==lang||!valid())return;
+    setUndo(code);setCode(proposal.code);setProposal(null);setOutput([staticCheck(proposal.code,lang)]);
+  };
+
+  const importSource=async e=>{
+    const file=e.target.files?.[0];e.target.value="";
+    if(!file||!valid())return;
+    const token=scope.current,epoch=generation.current,base=code,language=lang;
+    try{
+      if(file.size>MAX_CODE*4)throw Error("Source file too large");
+      const value=await new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>resolve(reader.result);
+        reader.onerror=()=>reject(Error("Cannot read source file"));
+        reader.readAsText(file);
+      });
+      if(!valid()||scope.current!==token||generation.current!==epoch||
+        current.current.lang!==language||current.current.code!==base)return;
+      if(typeof value!=="string"||value.length>MAX_CODE||value.includes("\u0000"))
+        throw Error("Not a supported text source file");
+      setUndo(base);setCode(value);setProposal(null);setOutput([{type:"info",text:"Source loaded as text. Nothing was executed."}]);
+    }catch{
+      if(valid()&&scope.current===token&&generation.current===epoch)
+        setOutput([{type:"error",text:"Source file could not be loaded. Your editor is unchanged."}]);
     }
-  }, [aiPrompt, aiLoading]);
+  };
 
   const handleKeyDown = useCallback((e) => {
     if (e.key==="Tab") {
       e.preventDefault();
       const el=e.currentTarget, s=el.selectionStart, end=el.selectionEnd;
       const next=code.substring(0,s)+"  "+code.substring(end);
-      setCode(next);
+      editCode(next);
       requestAnimationFrame(()=>{ el.selectionStart=el.selectionEnd=s+2; });
     }
-    if (e.key==="Enter"&&(e.ctrlKey||e.metaKey)) run();
-  }, [code, run]);
+    if (e.key==="Enter"&&(e.ctrlKey||e.metaKey)) {e.preventDefault();run();}
+  }, [code, run,editCode]);
 
   const themeEditorBg = theme==="matrix"?"rgba(0,20,0,0.5)":theme==="solarized"?"rgba(0,30,35,0.5)":"rgba(0,0,0,0.35)";
   const themeConsoleBg = theme==="matrix"?"rgba(0,10,0,0.6)":theme==="solarized"?"rgba(0,20,25,0.55)":"rgba(0,0,0,0.5)";
@@ -388,7 +343,7 @@ export default function CodeEditor() {
           <CyberSelect value={theme} onValueChange={setTheme}
             options={THEMES} placeholder="Theme" small/>
 
-          <span className="font-mono text-[10px] text-slate-500 hidden sm:block" style={{ letterSpacing:"0.12em" }}>⌘↵ run</span>
+          <span className="font-mono text-[10px] text-slate-500 hidden sm:block" style={{ letterSpacing:"0.12em" }}>⌘↵ check syntax</span>
         </div>
 
         <div className="flex items-center gap-2">
@@ -399,24 +354,29 @@ export default function CodeEditor() {
             </motion.button>
           )}
           <motion.button data-testid="code-run" onClick={run} whileTap={{scale:0.93}}
-            className="neon-btn primary !py-1.5 text-xs flex items-center gap-2" disabled={running}>
-            {running
-              ? <><i className="fa-solid fa-spinner fa-spin text-[10px]"/> Running</>
-              : <><i className="fa-solid fa-play text-[10px]"/> Run</>
-            }
+            className="neon-btn primary !py-1.5 text-xs flex items-center gap-2">
+            <i className="fa-solid fa-check text-[10px]"/> Check syntax
           </motion.button>
         </div>
       </div>
 
+      <div className="flex items-center flex-wrap gap-2 px-3 py-1 text-xs font-mono border-b border-white/10">
+        <input aria-label="Snapshot filename" value={fileName} maxLength={180} onChange={e=>setFileName(e.target.value)}
+          className="bg-black/30 border border-white/10 rounded px-2 py-1 min-w-0 flex-1"/>
+        <label className="neon-btn !py-1 cursor-pointer">Open source<input type="file" aria-label="Open source file" onChange={importSource} className="sr-only" disabled={!scope.current||saving}/></label>
+        <button className="neon-btn !py-1" disabled={saving||!!pending||!scope.current} onClick={()=>saveSnapshot()}>Save new snapshot</button>
+        {pending&&<button className="neon-btn !py-1" disabled={saving} onClick={()=>saveSnapshot(true)}>Retry previous snapshot</button>}
+        <span role="status">{saving?"Verifying…":saved?.code===code&&saved?.name===fileName?"Saved snapshot":"Editor changes not saved"}</span>
+      </div>
       {/* Editor + Console */}
       <div className="flex-1 flex flex-col overflow-hidden">
 
         {/* Code textarea */}
         <div className="relative flex-1 overflow-hidden">
           {/* Line numbers */}
-          <div className="absolute left-0 top-0 bottom-0 w-10 flex flex-col overflow-hidden pointer-events-none"
+          <div ref={gutterRef} className="absolute left-0 top-0 bottom-0 w-10 flex flex-col overflow-hidden pointer-events-none"
             style={{ background:"rgba(0,0,0,0.15)", borderRight:"1px solid rgba(255,255,255,0.04)", zIndex:2 }}>
-            {code.split("\n").map((_,i)=>(
+            {code.split("\n").slice(0,2000).map((_,i)=>(
               <div key={i} className="font-mono text-[9px] text-slate-600 px-1.5 leading-7 select-none flex-shrink-0"
                 style={{ lineHeight:"1.7rem" }}>
                 {i+1}
@@ -424,7 +384,8 @@ export default function CodeEditor() {
             ))}
           </div>
           <textarea ref={textareaRef} data-testid="code-input"
-            value={code} onChange={e=>setCode(e.target.value)} onKeyDown={handleKeyDown}
+            value={code} onChange={e=>editCode(e.target.value)} onKeyDown={handleKeyDown} maxLength={MAX_CODE}
+            aria-label="Source code" onScroll={e=>{if(gutterRef.current)gutterRef.current.scrollTop=e.currentTarget.scrollTop;}}
             spellCheck={false} autoCapitalize="off" autoCorrect="off"
             className="absolute inset-0 w-full h-full p-4 font-mono text-sm text-slate-200 outline-none resize-none scrollbar-none"
             style={{ background:themeEditorBg, tabSize:2, lineHeight:1.7, caretColor:"#00F0FF", letterSpacing:"0.01em", paddingLeft:48 }}/>
@@ -451,10 +412,10 @@ export default function CodeEditor() {
           </div>
 
           <div className="p-3 space-y-1">
-            {output.length===0&&!running && (
+            {output.length===0 && (
               <div className="text-slate-600 text-xs font-mono flex items-center gap-2 py-2">
                 <i className="fa-solid fa-terminal text-[10px]"/>
-                Ready. Press <kbd className="px-1.5 py-0.5 rounded text-[10px] border border-white/10 bg-white/5 mx-0.5">▶ Run</kbd> to execute JavaScript.
+                Ready. Check syntax locally; no source is executed.
               </div>
             )}
             <AnimatePresence initial={false}>
@@ -481,13 +442,13 @@ export default function CodeEditor() {
             value={aiPrompt}
             onChange={e => setAiPrompt(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); askCortex(); } }}
-            placeholder="Ask Cortex to write code…"
+            placeholder="Ask Cortex for a code proposal…"
             disabled={aiLoading}
             className="w-full bg-[#050B14] border border-cyan-500/20 text-white p-3 rounded-xl focus:outline-none focus:border-cyan-400 font-mono text-sm placeholder:text-white/25 transition-colors"
           />
           <button
             onClick={askCortex}
-            disabled={aiLoading || !aiPrompt.trim()}
+            aria-label="Request code proposal" disabled={aiLoading || !aiPrompt.trim() || !scope.current}
             className="flex-shrink-0 flex items-center justify-center rounded-xl transition-all"
             style={{
               width: 40, height: 40,
@@ -503,6 +464,17 @@ export default function CodeEditor() {
             }
           </button>
         </div>
+        <div className="flex flex-wrap items-center gap-2 mt-2 text-[10px] text-slate-400">
+          <label><input type="checkbox" checked={includeSource} onChange={e=>setIncludeSource(e.target.checked)}/> Include current source in provider request</label>
+          <span>Do not send secrets. Proposals are never executed.</span>
+        </div>
+        {proposal&&<div className="mt-2 p-2 border border-cyan-500/20 rounded-xl text-xs max-h-48 overflow-auto">
+          <p>Review replacement source before applying. {proposal.base!==code?"Editor changed; request a new proposal.":""}</p>
+          <pre aria-label="Proposed source" className="whitespace-pre-wrap break-all py-2">{proposal.code}</pre>
+          <button className="neon-btn !py-1" disabled={proposal.base!==code||proposal.language!==lang} onClick={applyProposal}>Apply reviewed proposal</button>
+          <button className="neon-btn !py-1 ml-2" onClick={()=>setProposal(null)}>Discard proposal</button>
+        </div>}
+        {undo!==null&&<button className="neon-btn !py-1 mt-2" onClick={()=>{setCode(undo);setUndo(null);setOutput([]);}}>Undo last replacement</button>}
       </div>
     </div>
   );
