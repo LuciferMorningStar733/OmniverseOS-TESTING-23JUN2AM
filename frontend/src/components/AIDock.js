@@ -137,17 +137,6 @@ function buildSuggestions({ clip, activeId, recentApps, time }) {
     }
   }
 
-  const storedUrl = localStorage.getItem("cortex_current_url");
-  if (storedUrl && activeId === "browser") {
-    sugs.push({
-      label: "Summarize page",
-      icon: "fa-file-alt",
-      priority: 70,
-      app: "chat",
-      prompt: `Summarize the content of this page: ${storedUrl}`,
-    });
-  }
-
   if (recentApps.includes("notes")) {
     sugs.push({
       label: "Organize notes",

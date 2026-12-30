@@ -1,3 +1,4 @@
+import {requestBrowserDestination} from "../lib/browserSession";
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useOS } from "../context/OSContext";
@@ -380,13 +381,11 @@ export default function CommandPalette() {
     if (p.type === 'open_app') {
       openApp(p.appId);
     } else if (p.type === 'open_url') {
-      openApp('browser');
-      window.dispatchEvent(new CustomEvent('cortex:navigate', { detail: { url: p.url } }));
+      if(requestBrowserDestination(p.url))openApp('browser');
     } else if (p.type === 'timeline') {
       if (p.ev.appId) openApp(p.ev.appId);
       else if (p.ev.url) {
-        openApp('browser');
-        window.dispatchEvent(new CustomEvent('cortex:navigate', { detail: { url: p.ev.url } }));
+        if(requestBrowserDestination(p.ev.url))openApp('browser');
       }
     } else if (p.type === 'snapshot') {
       if (p.sn.isAuto) restoreLastWorkspace?.();

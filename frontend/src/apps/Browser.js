@@ -1,11 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
-import { motion, AnimatePresence } from "framer-motion";
-import { useOS } from "../context/OSContext";
+import React,{useCallback,useEffect,useRef,useState} from "react";
+import {motion,AnimatePresence,useReducedMotion} from "framer-motion";
+import {useOS} from "../context/OSContext";
+import {getAuthToken} from "../lib/api";
+import {webDestination,addressDestination,browserHistory,selectDestination,moveDestination,authTransition,takeBrowserDestination} from "../lib/browserSession";
 import BrowserIntelBar from "../components/BrowserIntelBar";
-
-// ── Constants ──────────────────────────────────────────────────────────────
-const HOME_URL = "https://en.wikipedia.org/wiki/Main_Page";
 
 const QUICK_LINKS = [
   { name: "YouTube",    url: "https://www.youtube.com",           icon: "fa-brands fa-youtube",     color: "#FF003C" },
@@ -19,529 +17,133 @@ const QUICK_LINKS = [
   { name: "News",       url: "https://news.google.com",           icon: "fa-solid fa-newspaper",    color: "#94A3B8" },
 ];
 
-// Sites that send X-Frame-Options: DENY/SAMEORIGIN — we know ahead of time
-const BLOCKED_HOSTS = new Set([
-  "www.youtube.com", "youtube.com",
-  "www.google.com", "google.com",
-  "mail.google.com", "news.google.com", "drive.google.com", "calendar.google.com",
-  "www.twitter.com", "twitter.com", "www.x.com", "x.com",
-  "www.instagram.com", "instagram.com",
-  "www.facebook.com", "facebook.com",
-  "www.netflix.com", "netflix.com",
-  "discord.com", "www.discord.com",
-  "web.telegram.org", "www.telegram.org",
-  "www.reddit.com", "reddit.com",
-  "open.spotify.com", "www.spotify.com",
-  "www.amazon.com", "amazon.com",
-  "www.linkedin.com", "linkedin.com",
-  "www.notion.so", "notion.so",
-  "www.figma.com", "figma.com",
-  "www.canva.com", "canva.com",
-  "stackoverflow.com", "www.stackoverflow.com",
-]);
 
-// ── Helpers ────────────────────────────────────────────────────────────────
-function isKnownBlocked(url) {
-  try {
-    return BLOCKED_HOSTS.has(new URL(url).hostname);
-  } catch { return false; }
+const button="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 disabled:opacity-20 disabled:cursor-not-allowed transition-all shrink-0";
+const action="neon-btn flex items-center gap-2 justify-center text-xs";
+function hostname(url){try{return new URL(url).hostname;}catch{return "";}}
+export default function Browser(){
+ const [identity,setIdentity]=useState(()=>({scope:getAuthToken(),epoch:0}));
+ useEffect(()=>{
+  const changed=e=>{if(authTransition(e))setIdentity(v=>({scope:getAuthToken(),epoch:v.epoch+1}));};
+  window.addEventListener("omniverse:auth-changed",changed);window.addEventListener("storage",changed);
+  return()=>{window.removeEventListener("omniverse:auth-changed",changed);window.removeEventListener("storage",changed);};
+ },[]);
+ if(!identity.scope||identity.scope!==getAuthToken())return <div data-testid="browser-app" role="status" className="p-5 text-white">Sign in to open your private browser session.</div>;
+ return <BrowserSession key={identity.epoch} scope={identity.scope}/>;
 }
-
-function normalizeUrl(raw) {
-  const s = (raw || "").trim();
-  if (!s) return HOME_URL;
-  if (/^https?:\/\//i.test(s)) return s;
-  if (/^([\w-]+\.)+[\w-]+(\/|$)/.test(s) && !s.includes(" "))
-    return "https://" + s;
-  return "https://www.google.com/search?q=" + encodeURIComponent(s);
+function RestrictedFrame({url,onLoad,onError}){
+ const ref=useRef(null);
+ useEffect(()=>{
+  const node=ref.current;if(!node)return;
+  node.addEventListener("error",onError);
+  return()=>node.removeEventListener("error",onError);
+ },[onError]);
+ return <iframe ref={ref} src={url} title={"Restricted preview: "+hostname(url)} sandbox="" referrerPolicy="no-referrer" allow="autoplay 'none'; camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'" onLoad={onLoad} className="flex-1 w-full border-0 bg-white"/>;
 }
-
-function getHostname(url) {
-  try { return new URL(url).hostname.replace(/^www\./, ""); }
-  catch { return url; }
-}
-
-function getFaviconUrl(url) {
-  try { return new URL(url).origin + "/favicon.ico"; }
-  catch { return null; }
-}
-
-// ── Blocked state panel ────────────────────────────────────────────────────
-function BlockedPanel({ currentUrl, hostname, onNavigateHome, onAnalyzeUrl }) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = useCallback(() => {
-    navigator.clipboard.writeText(currentUrl).then(() => {
-      setCopied(true);
-      toast.success("URL copied!", { duration: 1800 });
-      setTimeout(() => setCopied(false), 2000);
-    }).catch(() => toast.error("Copy failed"));
-  }, [currentUrl]);
-
-  const isKnown = isKnownBlocked(currentUrl);
-
-  return (
-    <motion.div
-      key={currentUrl}
-      initial={{ opacity: 0, scale: 0.96, y: 12 }}
-      animate={{ opacity: 1, scale: 1,    y: 0  }}
-      transition={{ type: "spring", damping: 26, stiffness: 320, mass: 0.4 }}
-      className="absolute inset-0 flex flex-col items-center justify-center gap-6 text-center p-8 sm:p-10"
-    >
-      {/* Icon cluster */}
-      <div className="relative">
-        <motion.div
-          animate={{ opacity: [0.5, 1, 0.5] }}
-          transition={{ duration: 3, repeat: Infinity, ease: "easeInOut" }}
-          className="w-20 h-20 rounded-2xl bg-[#FCEE09]/10 border border-[#FCEE09]/20 flex items-center justify-center"
-        >
-          <i className="fa-solid fa-shield-halved text-3xl text-[#FCEE09]" />
-        </motion.div>
-        <motion.div
-          initial={{ scale: 0 }}
-          animate={{ scale: 1 }}
-          transition={{ delay: 0.15, type: "spring", stiffness: 480, damping: 20 }}
-          className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-[#FF003C]/20 border border-[#FF003C]/40 flex items-center justify-center"
-        >
-          <i className="fa-solid fa-xmark text-[11px] text-[#FF003C]" />
-        </motion.div>
-      </div>
-
-      {/* Text */}
-      <div>
-        <div className="mono-label text-[#FCEE09] mb-2">// IFRAME SANDBOX NOTICE</div>
-        <h3 className="font-heading text-xl font-bold mb-2">{hostname}</h3>
-        <p className="text-xs text-slate-400 font-mono max-w-sm leading-relaxed">
-          {isKnown
-            ? <>This site enforces browser security policies (<span className="text-[#FCEE09]/80">X-Frame-Options: DENY</span>). OmniverseOS Cortex can still analyze and extract intelligence from this URL directly via our backend web layer.</>
-            : <>This site did not respond to in-frame embedding. You can open it in a new tab or use Cortex Web Intelligence to analyze it.</>
-          }
-        </p>
-
-        {/* Cortex hint */}
-        <div
-          className="mt-3 text-[10px] font-mono text-[#00F0FF]/60 flex items-center justify-center gap-1.5"
-        >
-          <i className="fa-solid fa-wand-magic-sparkles text-[9px]" />
-          Backend Web Intelligence Available for {hostname}
-        </div>
-      </div>
-
-      {/* Action buttons */}
-      <div className="flex flex-col sm:flex-row gap-2 w-full max-w-md">
-        <button
-          onClick={() => window.open(currentUrl, "_blank", "noopener,noreferrer")}
-          className="neon-btn primary flex items-center gap-2 justify-center flex-1"
-        >
-          <i className="fa-solid fa-arrow-up-right-from-square text-xs" />
-          Open in New Tab
-        </button>
-
-        <button
-          onClick={() => onAnalyzeUrl?.(currentUrl)}
-          className="neon-btn flex items-center gap-2 justify-center"
-          style={{
-            background: "rgba(0,240,255,0.12)",
-            borderColor: "rgba(0,240,255,0.4)",
-            color: "#00F0FF",
-          }}
-        >
-          <i className="fa-solid fa-wand-magic-sparkles text-xs" />
-          Analyze URL
-        </button>
-
-        <button
-          onClick={handleCopy}
-          className="neon-btn flex items-center gap-2 justify-center"
-          style={{
-            background: copied ? "rgba(57,255,20,0.10)" : undefined,
-            borderColor: copied ? "rgba(57,255,20,0.35)" : undefined,
-            color: copied ? "#39FF14" : undefined,
-            transition: "all 0.18s ease",
-          }}
-        >
-          <i className={`fa-solid ${copied ? "fa-check" : "fa-copy"} text-xs`} />
-          {copied ? "Copied!" : "Copy"}
-        </button>
-
-        <button
-          onClick={onNavigateHome}
-          className="neon-btn flex items-center gap-2 justify-center"
-        >
-          <i className="fa-solid fa-house text-xs" />
-          Home
-        </button>
-      </div>
-    </motion.div>
-  );
-}
-
-// ── Main component ─────────────────────────────────────────────────────────
-export default function Browser() {
-  const { trackUrl, openApp } = useOS();
-  const [addressInput, setAddressInput] = useState("");
-  const [currentUrl,   setCurrentUrl]   = useState("");
-  const [iframeUrl,    setIframeUrl]     = useState("");
-  const [loading,      setLoading]       = useState(false);
-  const [blocked,      setBlocked]       = useState(false);
-  const [canBack,      setCanBack]       = useState(false);
-  const [canFwd,       setCanFwd]        = useState(false);
-  const [favicon,      setFavicon]       = useState(null);
-  const [faviconErr,   setFaviconErr]    = useState(false);
-
-  // History managed via ref to avoid stale-closure bugs
-  const histRef       = useRef({ list: [], idx: -1 });
-  const iframeRef     = useRef(null);
-  const blockTimerRef = useRef(null);
-
-  // ── navigate ──────────────────────────────────────────────────────────────
-  const navigate = useCallback((rawUrl) => {
-    const url = normalizeUrl(rawUrl);
-    const isBlocked = isKnownBlocked(url);
-
-    const { list, idx } = histRef.current;
-    const newList = [...list.slice(0, idx + 1), url];
-    histRef.current = { list: newList, idx: newList.length - 1 };
-    setCanBack(newList.length > 1);
-    setCanFwd(false);
-
-    clearTimeout(blockTimerRef.current);
-    setCurrentUrl(url);
-    // Cortex unification: write canonical key (read by cortexContext + AIDock)
-    // alongside legacy key for back-compat. Track in timeline + memory.
-    localStorage.setItem("cortex_current_url", url);
-    localStorage.setItem("omniverse_browser_url", url);
-    trackUrl?.(url);
-    setAddressInput(url);
-    setFavicon(getFaviconUrl(url));
-    setFaviconErr(false);
-
-    // Load the iframe (or immediately block for known-blocked hosts)
-    if (isBlocked) {
-      setIframeUrl("");
-      setBlocked(true);
-      setLoading(false);
-    } else {
-      setBlocked(false);
-      setLoading(true);
-      setIframeUrl(url);
-      blockTimerRef.current = setTimeout(() => {
-        setLoading(false);
-        setBlocked(true);
-        setIframeUrl("");
-      }, 6000);
-    }
-
-  }, [trackUrl]);
-
-  // Listen for Cortex Actions navigation events
-  useEffect(() => {
-    const handler = (e) => { if (e.detail?.url) navigate(e.detail.url); };
-    window.addEventListener("cortex:navigate", handler);
-    return () => window.removeEventListener("cortex:navigate", handler);
-  }, [navigate]);
-
-  useEffect(() => () => clearTimeout(blockTimerRef.current), []);
-
-  // ── iframe handlers ───────────────────────────────────────────────────────
-  const handleIframeLoad = () => {
-    clearTimeout(blockTimerRef.current);
-    try {
-      const doc = iframeRef.current?.contentDocument;
-      if (doc && doc.body && doc.body.innerHTML === "") {
-        setBlocked(true);
-        setIframeUrl("");
-      }
-    } catch {
-      // Cross-origin: assume loaded OK
-    }
-    setLoading(false);
+function BrowserSession({scope}){
+ const {openApp}=useOS();const reduce=useReducedMotion();
+ const [history,setHistory]=useState(browserHistory),[draft,setDraft]=useState(""),[error,setError]=useState(""),[proposal,setProposal]=useState(false);
+ const [frame,setFrame]=useState(null),[frameStatus,setFrameStatus]=useState(""),[copied,setCopied]=useState("");
+ const live=useRef(false),retired=useRef(false),frameId=useRef(0),copyId=useRef(0);
+ const active=useCallback(()=>live.current&&!retired.current&&scope===getAuthToken(),[scope]);
+ const invalidatePreview=useCallback(()=>{frameId.current++;copyId.current++;},[]);
+ const clearPreview=useCallback(()=>{invalidatePreview();setFrame(null);setFrameStatus("");setCopied("");},[invalidatePreview]);
+ useEffect(()=>{
+  live.current=true;
+  const revoke=e=>{if(authTransition(e)){retired.current=true;live.current=false;invalidatePreview();}};
+  const review=()=>{
+   if(!active())return;
+   const url=takeBrowserDestination(scope);if(url){clearPreview();setDraft(url);setProposal(true);setError("");}
   };
-
-  const handleIframeError = () => {
-    clearTimeout(blockTimerRef.current);
-    setBlocked(true);
-    setLoading(false);
-    setIframeUrl("");
+  const legacy=e=>{
+   if(!active())return;
+   const url=webDestination(e.detail?.url);
+   if(url){clearPreview();setDraft(url);setProposal(true);setError("");}
   };
-
-  // ── history navigation ────────────────────────────────────────────────────
-  const goBack = () => {
-    const { list, idx } = histRef.current;
-    if (idx <= 0) return;
-    const newIdx = idx - 1;
-    histRef.current = { list, idx: newIdx };
-    setCanBack(newIdx > 0);
-    setCanFwd(true);
-    const url = list[newIdx];
-    clearTimeout(blockTimerRef.current);
-    setCurrentUrl(url);
-    localStorage.setItem("cortex_current_url", url);
-    localStorage.setItem("omniverse_browser_url", url);
-    trackUrl?.(url);
-    setAddressInput(url);
-    setFavicon(getFaviconUrl(url)); setFaviconErr(false);
-    if (isKnownBlocked(url)) {
-      setIframeUrl(""); setBlocked(true); setLoading(false);
-    } else {
-      setBlocked(false); setLoading(true); setIframeUrl(url);
-      blockTimerRef.current = setTimeout(() => { setLoading(false); setBlocked(true); setIframeUrl(""); }, 6000);
-    }
-  };
-
-  const goForward = () => {
-    const { list, idx } = histRef.current;
-    if (idx >= list.length - 1) return;
-    const newIdx = idx + 1;
-    histRef.current = { list, idx: newIdx };
-    setCanBack(true);
-    setCanFwd(newIdx < list.length - 1);
-    const url = list[newIdx];
-    clearTimeout(blockTimerRef.current);
-    setCurrentUrl(url);
-    localStorage.setItem("cortex_current_url", url);
-    localStorage.setItem("omniverse_browser_url", url);
-    trackUrl?.(url);
-    setAddressInput(url);
-    setFavicon(getFaviconUrl(url)); setFaviconErr(false);
-    if (isKnownBlocked(url)) {
-      setIframeUrl(""); setBlocked(true); setLoading(false);
-    } else {
-      setBlocked(false); setLoading(true); setIframeUrl(url);
-      blockTimerRef.current = setTimeout(() => { setLoading(false); setBlocked(true); setIframeUrl(""); }, 6000);
-    }
-  };
-
-  const refresh = () => {
-    if (!currentUrl || isKnownBlocked(currentUrl)) return;
-    clearTimeout(blockTimerRef.current);
-    const url = currentUrl;
-    setIframeUrl("");
-    setLoading(true);
-    setBlocked(false);
-    setTimeout(() => {
-      setIframeUrl(url);
-      blockTimerRef.current = setTimeout(() => { setLoading(false); setBlocked(true); setIframeUrl(""); }, 6000);
-    }, 80);
-  };
-
-  const handleAddressSubmit = (e) => {
-    e.preventDefault();
-    navigate(addressInput);
-  };
-
-  // ── render ────────────────────────────────────────────────────────────────
-  const hostname = getHostname(currentUrl);
-
-  return (
-    <div className="flex flex-col h-full text-white bg-[#05050A]" data-testid="browser-app">
-      <style>{`
-        @keyframes browserLoadBar {
-          0%   { transform: scaleX(0.08); opacity: 1; }
-          60%  { transform: scaleX(0.72); opacity: 1; }
-          100% { transform: scaleX(0.08); opacity: 0.4; }
-        }
-        .browser-load-bar {
-          transform-origin: left center;
-          animation: browserLoadBar 1.6s ease-in-out infinite;
-        }
-      `}</style>
-
-      {/* ── Top chrome ── */}
-      <div className="flex-shrink-0 bg-black/70 backdrop-blur-md border-b border-white/[0.07]">
-        {/* Nav row */}
-        <div className="flex items-center gap-1.5 px-3 pt-2 pb-2">
-          {/* Back */}
-          <button
-            onClick={goBack}
-            disabled={!canBack}
-            title="Back"
-            className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 disabled:opacity-20 disabled:cursor-not-allowed transition-all"
-          >
-            <i className="fa-solid fa-chevron-left text-[11px]" />
-          </button>
-          {/* Forward */}
-          <button
-            onClick={goForward}
-            disabled={!canFwd}
-            title="Forward"
-            className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 disabled:opacity-20 disabled:cursor-not-allowed transition-all"
-          >
-            <i className="fa-solid fa-chevron-right text-[11px]" />
-          </button>
-          {/* Refresh */}
-          <button
-            onClick={refresh}
-            disabled={!currentUrl || loading || blocked}
-            title="Refresh"
-            className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 disabled:opacity-20 disabled:cursor-not-allowed transition-all"
-          >
-            <i className={`fa-solid ${loading ? "fa-circle-notch fa-spin" : "fa-rotate-right"} text-[11px]`} />
-          </button>
-          {/* Home */}
-          <button
-            onClick={() => navigate(HOME_URL)}
-            title="Home"
-            className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-all"
-          >
-            <i className="fa-solid fa-house text-[11px]" />
-          </button>
-
-          {/* Address bar */}
-          <form onSubmit={handleAddressSubmit} className="flex-1 flex items-center gap-2">
-            <div className="flex-1 flex items-center gap-2 bg-white/[0.05] border border-white/[0.09] rounded-xl px-3 h-8 focus-within:border-[#00F0FF]/50 focus-within:bg-white/[0.08] transition-all min-w-0">
-              {/* Favicon / security icon */}
-              {currentUrl && favicon && !faviconErr ? (
-                <img
-                  src={favicon}
-                  alt=""
-                  className="w-3.5 h-3.5 object-contain opacity-60 flex-shrink-0"
-                  onError={() => setFaviconErr(true)}
-                />
-              ) : (
-                <i className={`fa-solid ${currentUrl ? "fa-lock" : "fa-globe"} text-[9px] flex-shrink-0 ${currentUrl ? "text-[#39FF14]/60" : "text-[#00F0FF]/40"}`} />
-              )}
-              <input
-                data-testid="browser-url-input"
-                value={addressInput}
-                onChange={(e) => setAddressInput(e.target.value)}
-                onFocus={(e) => e.target.select()}
-                placeholder="Search or enter URL…"
-                className="flex-1 bg-transparent text-xs text-white outline-none placeholder-slate-600 font-mono min-w-0"
-                spellCheck={false}
-                autoComplete="off"
-              />
-              {addressInput && (
-                <button
-                  type="button"
-                  onClick={() => setAddressInput("")}
-                  className="text-slate-600 hover:text-slate-300 flex-shrink-0 transition-colors"
-                >
-                  <i className="fa-solid fa-xmark text-[10px]" />
-                </button>
-              )}
-            </div>
-            <button type="submit" className="sr-only">Go</button>
-          </form>
-
-          {/* Open in new tab */}
-          {currentUrl && (
-            <button
-              onClick={() => window.open(currentUrl, "_blank", "noopener,noreferrer")}
-              title="Open in new tab"
-              className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-500 hover:text-[#00F0FF] hover:bg-[#00F0FF]/10 transition-all flex-shrink-0"
-            >
-              <i className="fa-solid fa-arrow-up-right-from-square text-[11px]" />
-            </button>
-          )}
-        </div>
-
-        {/* Loading bar */}
-        {loading && (
-          <div className="h-[2px] bg-[#00F0FF]/10 mx-3 rounded-full overflow-hidden mb-1.5">
-            <div className="h-full bg-[#00F0FF] rounded-full browser-load-bar" />
-          </div>
-        )}
-
-        {/* Quick-links strip */}
-        <div className="flex items-center gap-1 px-3 pb-2 overflow-x-auto scrollbar-none">
-          {QUICK_LINKS.map((b) => (
-            <button
-              key={b.name}
-              onClick={() => navigate(b.url)}
-              className="flex items-center gap-1.5 px-2.5 py-[5px] rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.06] hover:border-white/[0.14] transition-all text-[11px] font-mono whitespace-nowrap flex-shrink-0"
-            >
-              <i className={`${b.icon} text-[10px]`} style={{ color: b.color }} />
-              <span className="text-slate-300">{b.name}</span>
-            </button>
-          ))}
-        </div>
-
-        {/* Priority 5 — Contextual Cortex actions for the current site */}
-        <BrowserIntelBar url={currentUrl} onOpenChat={() => openApp("chat")} />
-      </div>
-
-      {/* ── Content area ── */}
-      <div className="flex-1 relative overflow-hidden">
-
-        {/* Empty / new tab state */}
-        {!currentUrl && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-5 text-center p-10">
-            <div className="w-14 h-14 rounded-2xl bg-[#00F0FF]/10 border border-[#00F0FF]/20 flex items-center justify-center mb-2">
-              <i className="fa-solid fa-globe text-2xl text-[#00F0FF]" />
-            </div>
-            <div>
-              <div className="mono-label mb-1">// OmniverseOS Browser</div>
-              <h2 className="font-heading text-2xl font-bold mb-2">New Tab</h2>
-              <p className="text-xs text-slate-500 font-mono max-w-xs leading-relaxed">
-                Type a URL, search query, or pick a quick link above.
-              </p>
-            </div>
-            <p className="text-[10px] text-[#00F0FF]/30 font-mono mt-1">
-              // Ask Cortex: "Open YouTube" · "Search GitHub for React AI"
-            </p>
-          </div>
-        )}
-
-        {/* Blocked / embed-restricted state — animated */}
-        <AnimatePresence mode="wait">
-          {blocked && currentUrl && (
-            <BlockedPanel
-              key={currentUrl}
-              currentUrl={currentUrl}
-              hostname={hostname}
-              onNavigateHome={() => navigate(HOME_URL)}
-              onAnalyzeUrl={(url) => {
-                openApp("chat");
-                window.dispatchEvent(
-                  new CustomEvent("cortex:prompt", {
-                    detail: { text: `Analyze this web URL using Omniverse Web Intelligence: ${url}` },
-                  })
-                );
-              }}
-            />
-          )}
-        </AnimatePresence>
-
-        {/* Iframe */}
-        {iframeUrl && (
-          <iframe
-            key={iframeUrl}
-            ref={iframeRef}
-            src={iframeUrl}
-            title={hostname}
-            onLoad={handleIframeLoad}
-            onError={handleIframeError}
-            className="absolute inset-0 w-full h-full border-0"
-            style={{ opacity: loading ? 0 : 1, transition: "opacity 0.3s ease" }}
-            allow="fullscreen; autoplay; clipboard-write"
-          />
-        )}
-
-        {/* Loading skeleton while iframe loads */}
-        {loading && iframeUrl && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 pointer-events-none">
-            <motion.div
-              animate={{ opacity: [0.3, 0.8, 0.3] }}
-              transition={{ duration: 1.5, repeat: Infinity, ease: "easeInOut" }}
-            >
-              <i className="fa-solid fa-globe text-[#00F0FF]/30 text-2xl" />
-            </motion.div>
-            <div className="text-[11px] text-slate-600 font-mono">
-              Loading {hostname}…
-            </div>
-            {/* Shimmer bars */}
-            <div className="flex flex-col gap-2 mt-4 w-48 opacity-20">
-              {[80, 55, 70, 45].map((w, i) => (
-                <div
-                  key={i}
-                  style={{ width: `${w}%`, height: 6, borderRadius: 3, background: "rgba(0,240,255,0.3)", animation: `pulse 1.4s ease-in-out ${i * 0.15}s infinite` }}
-                />
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  );
+  window.addEventListener("omniverse:auth-changed",revoke);window.addEventListener("storage",revoke);
+  window.addEventListener("cortex:browser-review",review);window.addEventListener("cortex:navigate",legacy);
+  review();
+  return()=>{live.current=false;invalidatePreview();window.removeEventListener("omniverse:auth-changed",revoke);window.removeEventListener("storage",revoke);window.removeEventListener("cortex:browser-review",review);window.removeEventListener("cortex:navigate",legacy);};
+ },[scope,active,clearPreview,invalidatePreview]);
+ const url=history.list[history.idx];
+ const select=raw=>{
+  if(!active())return;
+  const next=addressDestination(raw);
+  if(next===null){setError("Enter a valid HTTP(S) address without credentials, or plain search terms.");return;}
+  clearPreview();setHistory(h=>selectDestination(h,next));setDraft(next);setProposal(false);setError("");
+ };
+ const move=direction=>{
+  if(!active())return;
+  const next=moveDestination(history,direction);
+  if(next===history)return;
+  clearPreview();setHistory(next);setDraft(next.list[next.idx]);setProposal(false);setError("");
+ };
+ const openExternal=()=>{
+  if(!active()||proposal||!url||webDestination(url)!==url)return;
+  window.open(url,"_blank","noopener,noreferrer");
+ };
+ const preview=()=>{
+  if(!active()||proposal||!url||!url.startsWith("https://")||webDestination(url)!==url)return;
+  setFrame({url,id:++frameId.current});setFrameStatus("loading");
+ };
+ useEffect(()=>{
+  if(!frame)return;
+  const id=frame.id;
+  const timer=setTimeout(()=>{if(active()&&frameId.current===id)setFrameStatus(s=>s==="loading"?"uncertain":s);},6000);
+  return()=>clearTimeout(timer);
+ },[frame,active]);
+ const frameEvent=status=>{if(active()&&frame&&frameId.current===frame.id)setFrameStatus(status);};
+ const copy=async()=>{
+  if(!active()||!url||proposal)return;
+  const id=++copyId.current;
+  try{await navigator.clipboard.writeText(url);if(active()&&id===copyId.current)setCopied("Address copied.");}
+  catch{if(active()&&id===copyId.current)setCopied("Copy unavailable. Select the address manually.");}
+ };
+ if(retired.current||scope!==getAuthToken())return <div data-testid="browser-app" role="status">Browser session changed.</div>;
+ return <div className="flex flex-col h-full text-white bg-[#05050A]" data-testid="browser-app">
+  <style>{`
+   @keyframes browserLoadBar {0%{transform:scaleX(.08);opacity:1}60%{transform:scaleX(.72);opacity:1}100%{transform:scaleX(.08);opacity:.4}}
+   .browser-load-bar{transform-origin:left center;animation:browserLoadBar 1.6s ease-in-out infinite}
+   @media(prefers-reduced-motion:reduce){.browser-load-bar{animation:none}}
+  `}</style>
+  <header className="flex-shrink-0 bg-black/70 backdrop-blur-md border-b border-white/[0.07]">
+   <div className="flex items-center gap-1 px-3 py-2">
+    <button className={button} title="Back" disabled={history.idx===0} onClick={()=>move(-1)}><i className="fa-solid fa-chevron-left text-[11px]"/></button>
+    <button className={button} title="Forward" disabled={history.idx>=history.list.length-1} onClick={()=>move(1)}><i className="fa-solid fa-chevron-right text-[11px]"/></button>
+    <button className={button} title="Refresh preview" disabled={!frame||proposal} onClick={preview}><i className="fa-solid fa-rotate-right text-[11px]"/></button>
+    <button className={button} title="Home" onClick={()=>select("")}><i className="fa-solid fa-house text-[11px]"/></button>
+    <form onSubmit={e=>{e.preventDefault();select(draft);}} className="flex flex-1 min-w-0 items-center gap-1">
+     <div className="flex flex-1 min-w-0 items-center h-8 gap-2 rounded-xl px-3 bg-white/[0.05] border border-white/[0.09] focus-within:border-[#00F0FF]/50 transition-all">
+      <i aria-hidden="true" className="fa-solid fa-globe text-[10px] text-[#00F0FF]/60"/>
+      <input aria-label="Address or search" data-testid="browser-url-input" value={draft} onChange={e=>setDraft(e.target.value)} onFocus={e=>e.target.select()} placeholder="Search or enter URL…" className="flex-1 min-w-0 bg-transparent text-xs font-mono outline-none" spellCheck={false} autoComplete="off"/>
+      {draft&&<button type="button" title="Clear address" className="text-slate-500 hover:text-white" onClick={()=>setDraft("")}><i className="fa-solid fa-xmark text-[10px]"/></button>}
+     </div>
+     <button className={button} type="submit" title="Select destination"><i className="fa-solid fa-arrow-right text-xs"/></button>
+    </form>
+    {url&&!proposal&&<button className={button} title="Open in new tab" onClick={openExternal}><i className="fa-solid fa-arrow-up-right-from-square text-[11px]"/></button>}
+   </div>
+   {frameStatus==="loading"&&<div className="h-[2px] bg-[#00F0FF]/10 mx-3 mb-1"><div className="h-full bg-[#00F0FF] browser-load-bar"/></div>}
+   <div className="flex items-center gap-1 px-3 pb-2 overflow-x-auto scrollbar-none">{QUICK_LINKS.map(b=><button key={b.name} onClick={()=>select(b.url)} className="flex items-center gap-1.5 px-2.5 py-[5px] rounded-lg bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.06] hover:border-white/[0.14] transition-all text-[11px] font-mono whitespace-nowrap flex-shrink-0"><i className={b.icon} style={{color:b.color}}/><span>{b.name}</span></button>)}</div>
+   {error&&<p role="alert" className="px-3 pb-2 text-xs text-red-300">{error}</p>}
+   {url&&!proposal&&<BrowserIntelBar key={url} url={url} active={active} onOpenChat={()=>{if(active())openApp?.("chat");}}/>}
+  </header>
+  <main className="flex-1 min-h-0 relative overflow-auto">
+   <AnimatePresence mode="wait">
+    {proposal?<motion.div key="proposal" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} className="p-8 text-center grid place-items-center gap-3">
+     <h2 className="text-lg font-heading">Review proposed destination</h2><p className="text-xs text-slate-400 break-all">{draft}</p><p className="text-xs text-slate-400">Nothing opened. Check the address before selecting it.</p><button className={action} onClick={()=>select(draft)}>Select suggested address</button><button className={action} onClick={()=>{setProposal(false);setDraft(url);}}>Dismiss suggestion</button>
+    </motion.div>:!url?<motion.div key="home" initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} className="absolute inset-0 flex flex-col items-center justify-center gap-5 text-center p-8">
+      <div className="w-14 h-14 rounded-2xl bg-[#00F0FF]/10 border border-[#00F0FF]/20 flex items-center justify-center"><i className="fa-solid fa-globe text-2xl text-[#00F0FF]"/></div><div className="mono-label">// OmniverseOS Browser</div><h2 className="font-heading text-2xl font-bold">New Tab</h2><p className="text-xs text-slate-400 font-mono max-w-xs">Select an address, search or quick link. No site is loaded until you choose to open it. History stays in this browser session.</p>
+    </motion.div>:!frame?<motion.div key={url} initial={{opacity:0,scale:.96,y:12}} animate={{opacity:1,scale:1,y:0}} transition={{type:"spring",damping:26,stiffness:320,mass:.4}} className="min-h-full flex flex-col items-center justify-center gap-4 text-center p-6">
+      <motion.div animate={reduce?{opacity:1}:{opacity:[.5,1,.5]}} transition={reduce?{duration:0}:{duration:3,repeat:Infinity,ease:"easeInOut"}} className="w-20 h-20 rounded-2xl bg-[#FCEE09]/10 border border-[#FCEE09]/20 flex items-center justify-center"><i className="fa-solid fa-shield-halved text-3xl text-[#FCEE09]"/></motion.div>
+      <div className="mono-label text-[#FCEE09]">// DESTINATION REVIEW</div><h3 className="font-heading text-xl font-bold break-all">{hostname(url)}</h3>
+      <p className="text-xs text-slate-400 font-mono max-w-md break-all">{url}</p><p className="text-xs text-slate-400 max-w-md">No page has been loaded. Open a normal browser tab for full site functionality. A restricted preview is optional; sites may block frames.</p>
+      <div className="flex flex-wrap gap-2 justify-center"><button className={action+" primary"} onClick={openExternal}><i className="fa-solid fa-arrow-up-right-from-square"/>Open in New Tab</button><button className={action} disabled={!url.startsWith("https://")} onClick={preview}>Preview (restricted)</button><button className={action} onClick={copy}>Copy address</button><button className={action} onClick={()=>select("")}>Home</button></div>
+      {copied&&<p role="status" className="text-xs text-slate-300">{copied}</p>}
+    </motion.div>:<motion.div key={"frame-"+frame.id} initial={{opacity:0}} animate={{opacity:1}} className="h-full flex flex-col min-h-[230px]">
+     <div className="flex flex-wrap items-center gap-2 px-3 py-2 border-b border-white/10 text-xs text-slate-300"><p role="status" className="flex-1">{frameStatus==="loading"?"Requesting restricted preview…":frameStatus==="error"?"Preview request reported an error.":frameStatus==="uncertain"?"Preview visibility not confirmed.":"Frame load event received; page visibility and contents are not verified."} Site policies may prevent embedding.</p><button className={action} onClick={openExternal}>Open in New Tab</button><button className={action} onClick={clearPreview}>Close preview</button></div>
+     <RestrictedFrame key={frame.id} url={frame.url} onLoad={()=>frameEvent("event")} onError={()=>frameEvent("error")}/>
+    </motion.div>}
+   </AnimatePresence>
+  </main>
+ </div>;
 }

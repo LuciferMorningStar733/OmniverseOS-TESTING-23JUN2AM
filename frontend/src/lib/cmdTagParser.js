@@ -17,6 +17,7 @@
  *   memory, clipboard, watchlist, nebula
  */
 
+import {requestBrowserDestination} from "./browserSession";
 import { cortexScheduler } from "./cortexScheduler";
 
 const CMD_TAG_RE = /\[CMD:(OPEN_APP|CLOSE_APP|FOCUS_APP|OPEN_URL|SCHEDULE):([^\]]+)\]/g;
@@ -79,10 +80,7 @@ export function executeCmdCommands(commands, { openApp, closeWindow, focusWindow
         case "OPEN_URL":
           // Open the browser app first, then dispatch a navigation event that
           // Browser.js can listen to for the actual URL load.
-          openApp?.("browser");
-          window.dispatchEvent(
-            new CustomEvent("cortex:navigate", { detail: { url: arg } })
-          );
+          if(openApp&&requestBrowserDestination(arg))openApp("browser");
           break;
 
         case "SCHEDULE": {

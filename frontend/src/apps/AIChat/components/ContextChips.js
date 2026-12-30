@@ -46,22 +46,12 @@ export function ContextChips({ windows = [], activeId, relevantMemories = [], di
   const activeName = activeWin ? getAppName(activeWin.app) : null;
   const otherCount = Math.max(0, windows.length - (activeWin ? 1 : 0));
 
-  let browserUrl = null;
-  try { browserUrl = localStorage.getItem("cortex_current_url") || null; } catch { /* ignore */ }
-  let browserHost = null;
-  if (browserUrl) {
-    try { browserHost = new URL(browserUrl).hostname.replace(/^www\./, ""); } catch { browserHost = null; }
-  }
-
   const chips = [];
   if (activeName) {
     chips.push({ key: "workspace", icon: "fa-square-caret-right", label: activeName, accent: CHIP_ACCENT.active.c, title: `Active app: ${activeName}` });
   }
   if (otherCount > 0) {
     chips.push({ key: "workspace", icon: "fa-layer-group", label: `+${otherCount} open`, accent: CHIP_ACCENT.open.c, title: `${otherCount} other app${otherCount === 1 ? "" : "s"} open` });
-  }
-  if (browserHost) {
-    chips.push({ key: "workspace", icon: "fa-globe", label: browserHost.slice(0, 26), accent: CHIP_ACCENT.url.c, title: `Browser: ${browserUrl}` });
   }
   if (relevantMemories.length > 0) {
     chips.push({ key: "memory", icon: "fa-brain", label: `${relevantMemories.length} ${relevantMemories.length === 1 ? "memory" : "memories"}`, accent: CHIP_ACCENT.memory.c, title: "Relevant long-term memories" });

@@ -1,3 +1,4 @@
+import {requestBrowserDestination} from "./browserSession";
 import {getAuthToken,taskBoardApi,calendarBoardApi} from "./api";
 import {normalizeTaskBoard,createReceipt as taskReceipt,moveReceipt,operationId} from "./taskBoardEvidence";
 import {localDateKey,ordinal,validTime,createReceipt as calendarReceipt} from "./calendarEvidence";
@@ -415,7 +416,7 @@ export function buildActionSummary(results) {
     const a = r.action;
     switch (a.type) {
       case "open_app":      return `requested opening ${a.label || a.appId}`;
-      case "open_url":      return `navigated to ${a.label || a.url}`;
+      case "open_url":      return `prepared a browser destination for review`;
       case "close_app":     return `closed ${a.label || a.appId}`;
       case "minimize_app":  return `minimized ${a.label || a.appId}`;
       case "focus_app":     return `switched to ${a.label || a.appId}`;
@@ -480,10 +481,11 @@ export async function executeActions(actions, osContext = {}) {
 
         // ── Open URL in browser app ──────────────────────────────────────
         case "open_url":
-          window.dispatchEvent(new CustomEvent("cortex:navigate", { detail: { url: action.url } }));
-          if (openApp) openApp("browser");
-          else window.open(action.url, "_blank", "noopener,noreferrer");
-          results.push({ action, success: true });
+          if(!current()||!openApp||!requestBrowserDestination(action.url)){
+            fail(action,"Browser destination could not be prepared for review.");break;
+          }
+          openApp("browser");
+          results.push({ action:{...action,label:"Browser destination awaiting review"}, success: true, requested: true });
           break;
 
         // ── Close app ────────────────────────────────────────────────────

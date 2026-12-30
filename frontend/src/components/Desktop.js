@@ -1,3 +1,4 @@
+import {requestBrowserDestination} from "../lib/browserSession";
 import React, { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { useOS } from "../context/OSContext";
 import { useBreakpoint } from "../hooks/useBreakpoint";
@@ -41,7 +42,6 @@ import StageManager from "./StageManager";
 import DesktopIcons from "./DesktopIcons";
 import { tileLeft, tileRight, tileTopLeft, tileTopRight } from "../lib/WindowTileEngine";
 // rememberActiveApp + trackEvent("app_open") are handled inside OSContext.openApp.
-// trackEvent("url_visit") + rememberLastUrl are handled inside OSContext.trackUrl.
 function AmbientParticles() {
   const canvasRef = useRef(null);
   const frameRef = useRef(null);
@@ -150,7 +150,7 @@ function Desktop() {
   const {
     windows, setWindows, setPaletteOpen, paletteOpen, wallpaper, setWallpaper, wallpaperAsset, wallpaperScopeVersion, focusWindow, activeId,
     openApp, closeWindow, minimize, updateWindow, toggleMaximize,
-    notifOpen, setNotifOpen, pushNotification, clearNotifications, trackUrl,
+    notifOpen, setNotifOpen, pushNotification, clearNotifications,
     notifications, user,
   } = useOS();
   const { isMobile, isTablet, isDesktop, isTouch } = useBreakpoint();
@@ -461,13 +461,9 @@ function Desktop() {
     openApp(appId);
   }, [openApp]);
   const handleOpenUrl = useCallback((url) => {
-    // trackUrl handles both timeline + memory.
     setShowWelcome(false);
-    if (trackUrl) trackUrl(url);
-    openApp("browser");
-    // Browser app listens to this event to navigate.
-    window.dispatchEvent(new CustomEvent("cortex:navigate", { detail: { url } }));
-  }, [trackUrl, openApp]);
+    if(requestBrowserDestination(url))openApp("browser");
+  }, [openApp]);
 
   // ── Window layer: offset below topbar. Tablet uses 48px topbar, mobile 60px.
   const windowLayerStyle = useMemo(() => {

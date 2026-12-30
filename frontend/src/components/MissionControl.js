@@ -1,3 +1,4 @@
+import {requestBrowserDestination} from "../lib/browserSession";
 import React, { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { APPS, getApp } from "../lib/apps";
@@ -398,8 +399,7 @@ export default function MissionControl({ open, onClose }) {
                             <button
                               type="button"
                               onClick={() => {
-                                openApp("browser");
-                                window.dispatchEvent(new CustomEvent("cortex:navigate", { detail: { url: u } }));
+                                if(requestBrowserDestination(u))openApp("browser");
                                 onClose();
                               }}
                               className="w-full text-left flex items-center gap-2 px-2 py-1 rounded-md text-[11px] font-mono text-slate-300 hover:text-[#00F0FF] hover:bg-[#00F0FF]/[0.06] transition"

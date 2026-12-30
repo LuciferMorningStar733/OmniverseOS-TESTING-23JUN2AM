@@ -4,8 +4,8 @@
  * 
  * Builds comprehensive OS context for AI system prompts.
  * Aggregates live state from:
- *   - activityTimeline (recent apps, URLs)
- *   - memoryEngine (lastActiveApp, lastUrl, clipboard)
+ *   - activityTimeline (recent apps; private browsing omitted)
+ *   - memoryEngine (lastActiveApp, transcript)
  *   - workspaceSnapshot (window count, last session)
  *   - OSContext (open windows, active app)
  * 
@@ -13,7 +13,7 @@
  * Zero network calls. Pure read-only aggregation.
  */
 
-import { getRecentApps, getRecentUrls, getTimeline } from "./activityTimeline";
+import { getRecentApps, getTimeline } from "./activityTimeline";
 import { memGet } from "./memoryEngine";
 import { getAutoSnapshot } from "./workspaceSnapshot";
 import { getAppName } from "./appNames";
@@ -24,7 +24,6 @@ import { cortexScheduler } from "./cortexScheduler";
 // "Cannot access '...' before initialization" TDZ crashes in production builds.
 // Use ./appNames instead (zero imports, pure static map).
 
-const CORTEX_URL_KEY = "cortex_current_url"; // Unified localStorage key
 
 /**
  * Assembles full OS context for AI system prompts.
@@ -42,19 +41,19 @@ export function assembleCortexContext(osContext = {}) {
   const activeAppId = activeWindow?.app || null;
   const activeAppName = getAppName(activeAppId);
   
-  // ── Browser URL (unified key) ─────────────────────────────────────────────
-  const browserUrl = localStorage.getItem(CORTEX_URL_KEY) || null;
+  // ── Browser context withheld by default ─────────────────────────────────────────────
+  const browserUrl = null; // Browsing destinations are session-private.
   
   // ── Recent activity from activityTimeline ──────────────────────────────────
   const recentApps = getRecentApps(5).map(id => getAppName(id));
-  const recentUrls = getRecentUrls(3);
+  const recentUrls = [];
   
   // ── Workspace snapshot ────────────────────────────────────────────────────
   const autoSnap = getAutoSnapshot();
   
   // ── Memory (last active, last URL) ─────────────────────────────────────────
   const lastActiveApp = memGet("lastActiveApp", null);
-  const lastUrl = memGet("lastUrl", null);
+  const lastUrl = null;
   const lastTranscript = memGet("lastTranscript", null);
   const lastTranscriptTime = memGet("lastTranscriptTime", null);
   
@@ -90,11 +89,10 @@ export function assembleCortexContext(osContext = {}) {
     } : null,
     
     // Timeline
-    recentEvents: timeline.map(e => ({
+    recentEvents: timeline.filter(e=>!e.url&&e.type!=="url_visit").map(e => ({
       type: e.type,
       ts: e.ts,
       appId: e.appId,
-      url: e.url,
     })),
   };
 }
@@ -135,9 +133,6 @@ export function buildCortexSystemPrompt(osContext = {}) {
   if (ctx.activeApp) {
     prompt += `Active app: ${ctx.activeApp}\n`;
   }
-  if (ctx.browserUrl) {
-    prompt += `Browser: ${ctx.browserUrl}\n`;
-  }
   if (ctx.windowCount > 0) {
     prompt += `Open apps (${ctx.windowCount}): ${ctx.openApps.join(", ")}\n`;
   } else {
@@ -145,16 +140,10 @@ export function buildCortexSystemPrompt(osContext = {}) {
   }
   
   // ── Recent activity ────────────────────────────────────────────────────────
-  if (ctx.recentApps.length > 0 || ctx.recentUrls.length > 0) {
+  if (ctx.recentApps.length > 0) {
     prompt += `\n=== RECENT ACTIVITY ===\n`;
     if (ctx.recentApps.length > 0) {
       prompt += `Recently used: ${ctx.recentApps.join(", ")}\n`;
-    }
-    if (ctx.recentUrls.length > 0) {
-      prompt += `Recently visited: ${ctx.recentUrls.map(u => {
-        try { return new URL(u).hostname.replace(/^www\\./, ""); }
-        catch { return u.slice(0, 40); }
-      }).join(", ")}\n`;
     }
   }
   
@@ -189,7 +178,7 @@ export function buildCortexSystemPrompt(osContext = {}) {
   prompt += `  [CMD:OPEN_APP:appId]                                          — open an OS app\n`;
   prompt += `  [CMD:CLOSE_APP:appId]                                         — close an OS app\n`;
   prompt += `  [CMD:FOCUS_APP:appId]                                         — focus/bring an app to the foreground\n`;
-  prompt += `  [CMD:OPEN_URL:https://...]                                    — open a URL in the browser\n`;
+  prompt += `  [CMD:OPEN_URL:https://...]                                    — propose a URL for user review in the browser; do not claim it opened\n`;
   prompt += `  [CMD:SCHEDULE:{"id":"<uid>","title":"<text>","delay_ms":<ms>,"recur":"none|daily|weekly"}]  — propose a reminder for confirmation in Settings\n\n`;
   prompt += `Valid app IDs: chat, notes, tasks, calendar, files, music, videos, browser, settings, dashboard, analytics, finance, code, image, voice, memory, clipboard, watchlist, nebula\n\n`;
   prompt += `Usage rules:\n`;

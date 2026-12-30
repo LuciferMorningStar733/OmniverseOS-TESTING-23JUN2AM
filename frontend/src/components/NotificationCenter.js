@@ -1,3 +1,4 @@
+import {requestBrowserDestination} from "../lib/browserSession";
 import React, { useCallback } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useOS } from "../context/OSContext";
@@ -47,8 +48,7 @@ function NotifAction({ action, onDismiss, nId, openApp, setNotifOpen }) {
           setNotifOpen?.(false);
           break;
         case "open_url":
-          openApp?.("browser");
-          window.dispatchEvent(new CustomEvent("cortex:navigate", { detail: { url: action.payload } }));
+          if(openApp&&requestBrowserDestination(action.payload))openApp("browser");
           setNotifOpen?.(false);
           break;
         case "reply_cortex":
