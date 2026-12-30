@@ -325,3 +325,80 @@ test("Cancel during response stream aborts current signal; old completion cannot
   expect(stream).toHaveBeenCalledTimes(2);
  }finally{stream.mockRestore();fake.restore();}
 });
+
+function savedVoiceMemory(config,overrides={}){
+ const fields=JSON.parse(config.data);
+ return {config,status:200,statusText:"OK",headers:{},data:{...fields,id:"fixture-memory",created_at:null,updated_at:null,last_used:null,use_count:0,indexing:"keyword_only",...overrides}};
+}
+async function openFixtureVoiceLog(fake,text="tell me a story"){
+ await act(async()=>render(<Voice/>));
+ fireEvent.click(screen.getByRole("button",{name:"Fixture microphone"}));
+ const r=fake.instances[0];act(()=>utter(r,text));await act(async()=>{await r.onend();});
+ fireEvent.click(screen.getByRole("button",{name:/MISSION LOG/}));
+}
+test("Voice never automatically reads or saves memories; manual edited draft creates exactly one scoped keyword-only record",async()=>{
+ const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockImplementation(async(data,delta)=>delta("Fixture response"));
+ commitVoiceSettings({voiceFeedback:false});
+ try{
+  await openFixtureVoiceLog(fake);
+  expect(adapter).not.toHaveBeenCalled();expect(screen.getAllByRole("button",{name:"Prepare memory"})).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button",{name:"Prepare memory"}));
+  expect(adapter).not.toHaveBeenCalled();expect(screen.getByRole("textbox",{name:"Memory text"})).toHaveValue("tell me a story");
+  fireEvent.change(screen.getByRole("textbox",{name:"Memory text"}),{target:{value:"Fixture selected preference"}});
+  fireEvent.change(screen.getByRole("textbox",{name:"Memory title"}),{target:{value:"Fixture title"}});
+  fireEvent.change(screen.getByRole("combobox",{name:"Memory category"}),{target:{value:"Preferences"}});
+  let finish;adapter.mockImplementation(config=>new Promise(resolve=>{finish=()=>resolve(savedVoiceMemory(config));}));
+  await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Save memory"}));await Promise.resolve();});
+  expect(screen.getByRole("button",{name:"Saving…"})).toBeDisabled();
+  fireEvent.click(screen.getByRole("button",{name:"Saving…"}));
+  expect(adapter).toHaveBeenCalledTimes(1);
+  const c=adapter.mock.calls[0][0],fields=JSON.parse(c.data);
+  expect(c.url).toBe("/memories/board");expect(c.method).toBe("post");expect(c.headers.Authorization).toBe("Bearer voice-fixture");
+  expect(fields).toEqual({title:"Fixture title",content:"Fixture selected preference",category:"Preferences",importance_score:.5,pinned:false,never_forget:false,operation_id:expect.any(String)});
+  await act(async()=>{finish();});expect(screen.getByText(/Memory saved and confirmed/)).toBeInTheDocument();
+  expect(screen.queryByRole("region",{name:"Review voice memory"})).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button",{name:"Clear"}));expect(adapter).toHaveBeenCalledTimes(1);
+ }finally{stream.mockRestore();fake.restore();}
+});
+test("Voice draft cancel sends nothing; retries an unconfirmed receipt with unchanged operation and fields",async()=>{
+ const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockImplementation(async(data,delta)=>delta("Fixture response"));
+ commitVoiceSettings({voiceFeedback:false});
+ try{
+  await openFixtureVoiceLog(fake);
+  fireEvent.click(screen.getByRole("button",{name:"Prepare memory"}));fireEvent.click(screen.getByRole("button",{name:"Discard memory draft"}));
+  expect(adapter).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"Prepare memory"}));
+  adapter.mockImplementationOnce(async c=>savedVoiceMemory(c,{operation_id:"wrong-fixture"})).mockImplementationOnce(async c=>savedVoiceMemory(c));
+  await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Save memory"}));});
+  expect(screen.getByText(/Save not confirmed/)).toBeInTheDocument();expect(screen.getByRole("textbox",{name:"Memory text"})).toBeDisabled();
+  expect(screen.getByRole("button",{name:"Discard memory draft"})).toBeDisabled();
+  await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Retry exact memory save"}));});
+  expect(adapter).toHaveBeenCalledTimes(2);expect(adapter.mock.calls[0][0].data).toBe(adapter.mock.calls[1][0].data);
+  expect(screen.getByText(/Memory saved and confirmed/)).toBeInTheDocument();
+ }finally{stream.mockRestore();fake.restore();}
+});
+test("Voice memory save account retirement aborts request, destroys draft and ignores late receipt",async()=>{
+ const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockImplementation(async(data,delta)=>delta("Fixture response"));
+ commitVoiceSettings({voiceFeedback:false});
+ try{
+  await openFixtureVoiceLog(fake);fireEvent.click(screen.getByRole("button",{name:"Prepare memory"}));
+  let finish;adapter.mockImplementation(c=>new Promise(resolve=>{finish=()=>resolve(savedVoiceMemory(c));}));
+  await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Save memory"}));await Promise.resolve();});
+  const c=adapter.mock.calls[0][0];expect(c.signal.aborted).toBe(false);
+  await act(async()=>{setAuthToken("fixture-B");setAuthToken("voice-fixture");});
+  expect(c.signal.aborted).toBe(true);
+  await act(async()=>{finish();});
+  fireEvent.click(screen.getByRole("button",{name:"MISSION LOG"}));
+  expect(screen.queryByText(/Memory saved and confirmed/)).not.toBeInTheDocument();expect(screen.queryByRole("textbox",{name:"Memory text"})).not.toBeInTheDocument();expect(adapter).toHaveBeenCalledTimes(1);
+ }finally{stream.mockRestore();fake.restore();}
+});
+test("Voice memory oversize content is not silently truncated or persisted",async()=>{
+ const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockImplementation(async(data,delta)=>delta("Fixture response"));
+ commitVoiceSettings({voiceFeedback:false});
+ try{
+  await openFixtureVoiceLog(fake,"fixture ".repeat(580));
+  fireEvent.click(screen.getByRole("button",{name:"Prepare memory"}));
+  expect(screen.getByText(/exceeds the 4,000-character memory limit/)).toBeInTheDocument();
+  expect(screen.queryByRole("textbox",{name:"Memory text"})).not.toBeInTheDocument();expect(adapter).not.toHaveBeenCalled();
+ }finally{stream.mockRestore();fake.restore();}
+});

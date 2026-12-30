@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { aiApi, getAuthToken } from "../lib/api";
+import { aiApi, getAuthToken, memoryBoardApi } from "../lib/api";
+import { operationId } from "../lib/taskBoardEvidence";
+import { MEMORY_CATEGORIES, validMemoryFields, memoryFields, memoryCreateReceipt } from "../lib/memoryBoardEvidence";
 import {
   browserSpeak,
   cancelSpeech,
@@ -664,8 +666,25 @@ function VoiceSession({scope}) {
   const [transcript, setTranscript]             = useState("");
   const [interimText, setInterimText]           = useState("");
   const [conversation, setConversation]         = useState([]);
+  // Manual memory draft is independent from the local voice log. No automatic
+  // retrieval, inference, legacy endpoint, or provider interaction.
+  const [memoryDraft,setMemoryDraft]=useState(null);
+  const [memoryBusy,setMemoryBusy]=useState(false);
+  const [memoryNotice,setMemoryNotice]=useState("");
+  const [memoryLocked,setMemoryLocked]=useState(false);
+  const memoryAttemptRef=useRef(null);
+  const memorySaveRef=useRef(null);
+  const memoryPanelRef=useRef(null);
+  const memoryTitleRef=useRef(null);
+  const memoryDraftOpen=!!memoryDraft;
   const [settings, setSettings]                 = useState(()=>({...loadVoiceSettings(),wakeWordEnabled:false,bargeIn:false}));
   const [activeView, setActiveView]             = useState("voice");
+  useEffect(()=>{
+    if(memoryDraftOpen&&activeView==="history"){
+      memoryPanelRef.current?.scrollIntoView?.({block:"nearest",behavior:"auto"});
+      memoryTitleRef.current?.focus?.({preventScroll:true});
+    }
+  },[memoryDraftOpen,activeView]);
   const [availableVoices, setAvailableVoices]   = useState([]);
   const [previewingVoice, setPreviewingVoice]   = useState(null);
   const [voiceError, setVoiceError]             = useState(null);
@@ -793,6 +812,7 @@ function VoiceSession({scope}) {
     fishEnabledRef.current=false;
     speechGenerationRef.current++;
     abortRef.current?.abort();
+    memorySaveRef.current?.abort();memorySaveRef.current=null;memoryAttemptRef.current=null;
     for(const timer of [autoListenTimerRef,timeoutTimerRef,silenceTimerRef,previewTimerRef])clearTimeout(timer.current);
     for(const ref of [recogRef,wakeRecogRef,bargeInRecogRef]){
       const r=ref.current;ref.current=null;
@@ -886,6 +906,53 @@ function VoiceSession({scope}) {
       toast.success("Local conversation cleared", { duration: 2000, style: { fontSize: 12 } });
     }
   }, [active, discardTurn]);
+
+  const prepareMemory = (msg) => {
+    if(!active()||memorySaveRef.current||memoryAttemptRef.current||memoryDraft||
+       msg?.role!=="user"||typeof msg.content!=="string"||!msg.content.trim()) return;
+    if(msg.content.length>4000){
+      setMemoryNotice("This message exceeds the 4,000-character memory limit. Open Memory to prepare a shorter note manually; nothing was copied.");
+      return;
+    }
+    setMemoryDraft({title:"Voice note",content:msg.content,category:"Other",importance_score:0.5,pinned:false,never_forget:false});
+    setMemoryNotice("");
+  };
+  const editMemoryDraft=(field,value)=>{
+    if(!active()||memoryAttemptRef.current||memorySaveRef.current)return;
+    setMemoryDraft(d=>d?{...d,[field]:value}:d);
+  };
+  const discardMemoryDraft=()=>{
+    if(!active()||memoryAttemptRef.current||memorySaveRef.current)return;
+    setMemoryDraft(null);setMemoryNotice("");
+  };
+  const saveMemoryDraft=async()=>{
+    if(!active()||memorySaveRef.current||!validMemoryFields(memoryDraft))return;
+    const fields=memoryFields(memoryDraft);
+    const signature=JSON.stringify(fields);
+    if(memoryAttemptRef.current&&memoryAttemptRef.current.signature!==signature){
+      setMemoryNotice("Earlier save unconfirmed. Check Memory before making a new entry.");
+      return;
+    }
+    try{
+      if(!memoryAttemptRef.current)memoryAttemptRef.current={signature,fields,id:operationId()};
+    }catch{
+      setMemoryNotice("Secure operation identity unavailable. Nothing was sent.");return;
+    }
+    const attempt=memoryAttemptRef.current,ctrl=new AbortController();
+    memorySaveRef.current=ctrl;setMemoryLocked(true);setMemoryBusy(true);setMemoryNotice("");
+    const current=()=>active()&&memorySaveRef.current===ctrl&&!ctrl.signal.aborted;
+    try{
+      const receipt=await memoryBoardApi.create({...attempt.fields,operation_id:attempt.id},scope,ctrl.signal);
+      if(!current())return;
+      if(!memoryCreateReceipt(receipt,attempt.fields,attempt.id))throw Error("Unconfirmed memory receipt");
+      memoryAttemptRef.current=null;setMemoryDraft(null);setMemoryLocked(false);
+      setMemoryNotice("Memory saved and confirmed. Inspect it in Memory; clearing the voice log does not delete that record.");
+    }catch{
+      if(current())setMemoryNotice("Save not confirmed. It may have reached the server. Check Memory or retry these exact details; no new operation ID will be created.");
+    }finally{
+      if(memorySaveRef.current===ctrl){memorySaveRef.current=null;if(active())setMemoryBusy(false);}
+    }
+  };
 
   // Conversation timeout
   useEffect(() => {
@@ -2072,7 +2139,30 @@ function VoiceSession({scope}) {
             </div>
           </div>
 
-          <p className="px-4 py-2 text-xs text-slate-400">This log stays in the open voice session. AI requests may be retained in server chat history. Clear only resets this log, not server records. Unassigned legacy logs are not loaded. This voice window does not automatically load or create separate Cortex Memory records.</p>
+          <p className="px-4 py-2 text-xs text-slate-400">This log stays in the open voice session. AI requests may be retained in server chat history. Clear only resets this log, not server records or a separately prepared memory draft. Unassigned legacy logs are not loaded. No automatic Cortex Memory retrieval or saving.</p>
+          {memoryNotice&&<p role="status" className="mx-4 my-2 text-xs text-cyan-200">{memoryNotice}</p>}
+          {memoryDraft&&(
+            <section ref={memoryPanelRef} aria-label="Review voice memory" className="mx-4 my-3 p-3 rounded-xl border border-cyan-500/30 bg-slate-950/80 text-sm text-slate-200">
+              <h3 className="text-cyan-300 font-semibold mb-2">Review memory draft</h3>
+              <p className="text-xs mb-3 text-slate-400">Save only the text you choose, to this signed-in account's Memory Board. It may be available to future AI retrieval. Review and remove private details first. No information is sent merely by preparing this draft.</p>
+              <label className="block mb-2">Title
+                <input ref={memoryTitleRef} aria-label="Memory title" className="mt-1 w-full rounded bg-slate-900 border border-slate-600 p-2" maxLength={500} value={memoryDraft.title} disabled={memoryLocked} onChange={e=>editMemoryDraft("title",e.target.value)}/>
+              </label>
+              <label className="block mb-2">Text to save
+                <textarea aria-label="Memory text" rows={4} className="mt-1 w-full rounded bg-slate-900 border border-slate-600 p-2" maxLength={4000} value={memoryDraft.content} disabled={memoryLocked} onChange={e=>editMemoryDraft("content",e.target.value)}/>
+              </label>
+              <label className="block mb-2">Category
+                <select aria-label="Memory category" className="mt-1 w-full rounded bg-slate-900 border border-slate-600 p-2" value={memoryDraft.category} disabled={memoryLocked} onChange={e=>editMemoryDraft("category",e.target.value)}>
+                  {MEMORY_CATEGORIES.map(c=><option key={c} value={c}>{c}</option>)}
+                </select>
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="rounded bg-cyan-900 px-3 py-2 disabled:opacity-40" disabled={memoryBusy||!validMemoryFields(memoryDraft)} onClick={saveMemoryDraft}>{memoryBusy?"Saving…":memoryLocked?"Retry exact memory save":"Save memory"}</button>
+                <button type="button" className="rounded border border-slate-600 px-3 py-2 disabled:opacity-40" disabled={memoryLocked} onClick={discardMemoryDraft}>Discard memory draft</button>
+              </div>
+              {memoryLocked&&<p className="mt-2 text-xs text-amber-200">An already sent save cannot be undone here. Retry the same operation or check the Memory Board; do not create another copy.</p>}
+            </section>
+          )}
           {conversation.length === 0 ? (
             <div style={{ display: "flex", flexDirection: "column", alignItems: "center", padding: "60px 24px", textAlign: "center" }}>
               <i className="fa-solid fa-wave-square" style={{ fontSize: 36, color: "rgba(74,158,255,0.15)", marginBottom: 16 }} />
@@ -2131,6 +2221,11 @@ function VoiceSession({scope}) {
                       {msg.content}
                     </div>
 
+                    {isUser&&(
+                      <button type="button" disabled={!!memoryDraft||memoryBusy} onClick={()=>prepareMemory(msg)} className="mt-1 px-2 text-[10px] text-cyan-300 hover:text-cyan-100 disabled:opacity-30">
+                        Prepare memory
+                      </button>
+                    )}
                     {!isUser && (
                       <div style={{ display: "flex", gap: 4, marginTop: 4, padding: "0 2px" }}>
                         <button
