@@ -187,7 +187,27 @@ export function speakCortex(rawText,{
   };
   // Callbacks may run synchronously. Failed or cancelled dispatches must
   // retire a handle returned after a callback, without cancelling later speech.
-  const common={volume,signal:ctrl.signal,onStart:start,onEnd:end,onError:()=>fail()};
+  // Surface only trusted, fixed messages. Do not copy provider replies or
+  // raw exceptions into the voice UI. A partial response is not success.
+  const streamFailures={
+    STREAM_RESUME_TIMEOUT:"audio context did not resume",
+    STREAM_FETCH_TIMEOUT:"audio request timed out",
+    STREAM_DECODE_TIMEOUT:"audio decoding timed out",
+    STREAM_PLAYBACK_TIMEOUT:"chunk playback did not complete",
+    STREAM_INVALID_AUDIO:"invalid audio duration",
+    STREAM_PLAYBACK_ERROR:"audio playback failed",
+  };
+  const adapterError=error=>{
+    if(voiceEngine==="stream"){
+      const reason=Object.prototype.hasOwnProperty.call(streamFailures,error?.code)?streamFailures[error.code]:null;
+      if(reason||started){
+        fail(`StreamElements ${reason||"playback did not finish"}. ${started?"Speech is incomplete. ":""}No other speech engine was attempted.`);
+        return;
+      }
+    }
+    fail();
+  };
+  const common={volume,signal:ctrl.signal,onStart:start,onEnd:end,onError:adapterError};
   if(!current())return {cancel};
   if(!text){queueMicrotask(end);return {cancel};}
   const deadline=Number.isFinite(startupTimeoutMs)&&startupTimeoutMs>=1000&&startupTimeoutMs<=60000

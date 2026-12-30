@@ -119,3 +119,11 @@ describe("bounded selected speech startup",()=>{
   speakCortex("[CMD:fixture]",{onEnd});jest.runAllTicks();expect(onEnd).toHaveBeenCalledTimes(1);expect(kokoroSpeak).not.toHaveBeenCalled();expect(jest.getTimerCount()).toBe(0);
  });
 });
+
+test("Stream later stage timeout is reported as incomplete, fixed-message only, never fallback",()=>{
+ const onError=jest.fn(),onEnd=jest.fn();
+ speakCortex("Fixture",{voiceEngine:"stream",onError,onEnd});
+ const opts=streamSpeak.mock.calls[0][1];opts.onStart();opts.onError(Object.assign(new Error("Fixture private raw provider error"),{code:"STREAM_FETCH_TIMEOUT"}));opts.onEnd();
+ expect(onError).toHaveBeenCalledTimes(1);expect(onError.mock.calls[0][0].message).toBe("StreamElements audio request timed out. Speech is incomplete. No other speech engine was attempted.");
+ expect(onEnd).not.toHaveBeenCalled();expect(browserSpeak).not.toHaveBeenCalled();
+});
