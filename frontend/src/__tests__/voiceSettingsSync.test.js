@@ -2,7 +2,7 @@ import React from "react";
 import {act,fireEvent,render,screen,within} from "@testing-library/react";
 import Settings from "../apps/Settings";
 import Voice from "../apps/Voice";
-import {api,setAuthToken} from "../lib/api";
+import {api,aiApi,setAuthToken} from "../lib/api";
 import {VOICE_SETTINGS_KEY,DEFAULT_VOICE_SETTINGS,normalizeVoiceSettings,loadVoiceSettings,commitVoiceSettings,subscribeVoiceSettings,sharedSpeechPreferences,voiceRouteDescription} from "../lib/voiceSettings";
 import {getKokoroVoiceId,saveKokoroVoiceId} from "../lib/kokoroTTS";
 import {streamSpeak} from "../lib/streamTTS";
@@ -18,13 +18,15 @@ jest.mock("../components/LocationSetup",()=>({__esModule:true,default:()=>null,g
 jest.mock("../components/BootScreen",()=>({resetBootFlag:jest.fn()}));
 jest.mock("../components/OnboardingExperience",()=>({resetOnboarding:jest.fn()}));
 jest.mock("../components/VoiceWaveform",()=>()=>null);
-jest.mock("../components/CyberOrb",()=>()=>null);
+jest.mock("../components/CyberOrb",()=>({onClick})=><button onClick={onClick}>Fixture microphone</button>);
 jest.mock("../lib/browserTTS",()=>({...jest.requireActual("../lib/browserTTS"),loadVoices:jest.fn().mockResolvedValue([]),getAvailableVoices:jest.fn().mockReturnValue([]),getBestVoice:jest.fn().mockReturnValue(null),getPreferredVoiceName:jest.fn().mockReturnValue(null),browserSpeak:jest.fn(()=>jest.fn()),cancelSpeech:jest.fn(),isBrowserTTSSupported:jest.fn().mockReturnValue(false)}));
 jest.mock("../lib/streamTTS",()=>({...jest.requireActual("../lib/streamTTS"),streamSpeak:jest.fn(()=>jest.fn())}));
 jest.mock("../lib/cortexTTSManager",()=>({...jest.requireActual("../lib/cortexTTSManager"),speakCortex:jest.fn(()=>({cancel:jest.fn()}))}));
 let oldAdapter,adapter;
 beforeEach(()=>{
  localStorage.clear();setAuthToken("voice-fixture");
+ Object.defineProperty(window,"crypto",{configurable:true,value:require("crypto").webcrypto});
+ Element.prototype.scrollTo=jest.fn();
  window.matchMedia=jest.fn().mockImplementation(()=>({matches:false,addListener:jest.fn(),removeListener:jest.fn(),addEventListener:jest.fn(),removeEventListener:jest.fn()}));
  oldAdapter=api.defaults.adapter;adapter=jest.fn(async c=>({config:c,status:200,statusText:"OK",headers:{},data:[]}));api.defaults.adapter=adapter;
  mockOpen.mockClear();loadVoices.mockResolvedValue([]);getAvailableVoices.mockReturnValue([]);getBestVoice.mockReturnValue(null);getPreferredVoiceName.mockReturnValue(null);isBrowserTTSSupported.mockReturnValue(false);streamSpeak.mockImplementation(()=>jest.fn());browserSpeak.mockImplementation(()=>jest.fn());speakCortex.mockImplementation(()=>({cancel:jest.fn()}));
@@ -78,7 +80,7 @@ test("Voice actual Neural Engine receives Settings updates, selection and speed 
  fireEvent.click(settings.getByRole("button",{name:"85%"}));expect(voice.getByRole("button",{name:"85%"})).toHaveAttribute("aria-pressed","true");
  fireEvent.click(voice.getByRole("button",{name:"1.3×"}));expect(settings.getByRole("button",{name:"1.3×"})).toHaveAttribute("aria-pressed","true");
  expect(speakCortex).not.toHaveBeenCalled();expect(streamSpeak).not.toHaveBeenCalled();expect(browserSpeak).not.toHaveBeenCalled();
- expect(adapter.mock.calls.every(([c])=>c.method==="get"&&c.url==="/ai/chat/history/main")).toBe(true);
+ expect(adapter).not.toHaveBeenCalled();
 });
 test("explicit stream gallery names match route; only a preview click invokes mocked stream with chosen voice",async()=>{
  commitVoiceSettings({voiceEngine:"stream",rate:.9,volume:.7});
@@ -112,4 +114,88 @@ test("mounted Voice does not enable microphone because another surface writes a 
   expect(voice.getByRole("button",{name:/Edge Neural/})).toHaveAttribute("aria-pressed","true");
   expect(recognition).not.toHaveBeenCalled();
  }finally{window.SpeechRecognition=original;}
+});
+
+function installRecognition(){
+ const old=window.SpeechRecognition,instances=[];
+ window.SpeechRecognition=jest.fn(function(){this.start=jest.fn();this.stop=jest.fn();this.abort=jest.fn();instances.push(this);});
+ return {instances,restore:()=>{window.SpeechRecognition=old;}};
+}
+function utter(r,text){const result=[{transcript:text,confidence:1}];result.isFinal=true;r.onresult({resultIndex:0,results:[result]});}
+test("voice session ignores legacy history, greeting and persisted microphone activation; logout leaves records untouched",async()=>{
+ const fake=installRecognition();
+ const legacy=JSON.stringify([{role:"user",content:"Fixture old log"}]);
+ localStorage.setItem("cortex_voice_history",legacy);localStorage.setItem("cortex_user",JSON.stringify({name:"Fixture old name"}));commitVoiceSettings({wakeWordEnabled:true,bargeIn:true});
+ try{
+  await act(async()=>render(<Voice/>));
+  fireEvent.click(screen.getByRole("button",{name:"MISSION LOG"}));
+  expect(screen.queryByText("Fixture old log")).not.toBeInTheDocument();
+  expect(screen.queryByText(/Fixture old name/)).not.toBeInTheDocument();
+  expect(adapter).not.toHaveBeenCalled();expect(fake.instances).toHaveLength(0);
+  act(()=>setAuthToken(null));expect(screen.getByText("Sign in to open a voice session.")).toBeInTheDocument();
+  expect(localStorage.getItem("cortex_voice_history")).toBe(legacy);
+ }finally{fake.restore();}
+});
+test("unique session history is local to active voice window and cleared on identity change",async()=>{
+ const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockImplementation(async (data,delta)=>{delta("Fixture response");});
+ localStorage.setItem("cortex_user_location",JSON.stringify({city:"Fixture legacy city"}));
+ commitVoiceSettings({voiceFeedback:false,autoResumeListen:false});
+ try{
+  await act(async()=>render(<Voice/>));
+  fireEvent.click(screen.getByRole("button",{name:"Fixture microphone"}));expect(fake.instances).toHaveLength(1);
+  act(()=>utter(fake.instances[0],"tell me a story"));
+  await act(async()=>{await fake.instances[0].onend();});
+  expect(stream).toHaveBeenCalledTimes(1);
+  const [data,,,,,,,scope]=stream.mock.calls[0];expect(data.session_id).toMatch(/^voice-[0-9a-f]{32}$/);expect(data.history).toEqual([]);expect(data.system).not.toContain("Fixture legacy city");expect(scope).toBe("voice-fixture");
+  fireEvent.click(screen.getByRole("button",{name:/MISSION LOG/}));expect(screen.getByText("Fixture response")).toBeInTheDocument();
+  expect(localStorage.getItem("cortex_voice_history")).toBeNull();expect(adapter).not.toHaveBeenCalled();
+  act(()=>setAuthToken("fixture-B"));fireEvent.click(screen.getByRole("button",{name:"MISSION LOG"}));expect(screen.queryByText("Fixture response")).not.toBeInTheDocument();
+  act(()=>setAuthToken("voice-fixture"));fireEvent.click(screen.getByRole("button",{name:"MISSION LOG"}));expect(screen.queryByText("Fixture response")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button",{name:"CORTEX"}));fireEvent.click(screen.getByRole("button",{name:"Fixture microphone"}));
+  act(()=>utter(fake.instances[1],"tell me a story"));
+  await act(async()=>{await fake.instances[1].onend();});
+  expect(stream.mock.calls[1][0].session_id).not.toBe(data.session_id);
+ }finally{stream.mockRestore();fake.restore();}
+});
+test("pending recognition and stream are retired, late callbacks do not revive the old session",async()=>{
+ const fake=installRecognition();let finish;
+ const stream=jest.spyOn(aiApi,"chatStreamResilient").mockImplementation((data,delta)=>new Promise(resolve=>{finish=()=>{delta("Fixture delayed response");resolve();};}));
+ commitVoiceSettings({voiceFeedback:false});
+ try{
+  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"Fixture microphone"}));
+  const r=fake.instances[0],oldResult=r.onresult,oldEnd=r.onend;
+  act(()=>utter(r,"tell me a story"));
+  let pending;await act(async()=>{pending=oldEnd();await Promise.resolve();});
+  expect(stream).toHaveBeenCalledTimes(1);const signal=stream.mock.calls[0][3];
+  act(()=>{setAuthToken("fixture-B");setAuthToken("voice-fixture");});expect(signal.aborted).toBe(true);
+  await act(async()=>{finish();await pending;await oldEnd();oldResult({resultIndex:0,results:[]});});
+  fireEvent.click(screen.getByRole("button",{name:"MISSION LOG"}));
+  expect(screen.queryByText("Fixture delayed response")).not.toBeInTheDocument();expect(stream).toHaveBeenCalledTimes(1);
+  expect(speakCortex).not.toHaveBeenCalled();
+ }finally{stream.mockRestore();fake.restore();}
+});
+test("active microphone is aborted on account change and cannot submit a retired recording",async()=>{
+ const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient");
+ try{
+  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"Fixture microphone"}));
+  const r=fake.instances[0],oldEnd=r.onend;
+  act(()=>utter(r,"tell me a story"));
+  act(()=>setAuthToken("fixture-B"));
+  expect(r.abort).toHaveBeenCalled();await act(async()=>{await oldEnd();});expect(stream).not.toHaveBeenCalled();
+ }finally{stream.mockRestore();fake.restore();}
+});
+test("scoped streaming refuses a changed session before any transport attempt",async()=>{
+ const old=global.fetch;global.fetch=jest.fn();
+ try{
+  await expect(aiApi.chatStreamResilient({message:"fixture"},jest.fn(),null,new AbortController().signal,undefined,undefined,undefined,"old-fixture")).rejects.toMatchObject({name:"AbortError"});
+  expect(global.fetch).not.toHaveBeenCalled();
+ }finally{global.fetch=old;}
+});
+test("scoped streaming uses the original session and aborts before fallback after cancellation",async()=>{
+ const old=global.fetch,ctrl=new AbortController();
+ global.fetch=jest.fn(async()=>{ctrl.abort();return {ok:false,status:503};});
+ try{
+  await expect(aiApi.chatStreamResilient({message:"fixture",model:"gemini-2.5-flash"},jest.fn(),null,ctrl.signal,undefined,undefined,undefined,"voice-fixture")).rejects.toMatchObject({name:"AbortError"});
+  expect(global.fetch).toHaveBeenCalledTimes(1);expect(global.fetch.mock.calls[0][1].headers.Authorization).toBe("Bearer voice-fixture");
+ }finally{global.fetch=old;}
 });

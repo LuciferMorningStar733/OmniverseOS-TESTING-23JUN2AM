@@ -337,8 +337,9 @@ function classifyStreamError(msg) {
  * Calls onFirstToken() the moment the first real content token arrives.
  * Calls onProvider(name) when the backend signals which provider is active.
  */
-async function _singleStreamAttempt(data, onDelta, onFirstToken, outerSignal, onProvider, onSources, onConfidence) {
-  const token = localStorage.getItem("omniverse_token");
+async function _singleStreamAttempt(data, onDelta, onFirstToken, outerSignal, onProvider, onSources, onConfidence, expectedAuthScope) {
+  const token = getAuthToken();
+  if(outerSignal?.aborted||(expectedAuthScope!==undefined&&(!expectedAuthScope||token!==expectedAuthScope)))throw new DOMException("Cancelled", "AbortError");
   const { signal, cleanup } = makeTimedSignal(outerSignal, REQUEST_TIMEOUT_MS);
 
   // cleanup() is intentionally deferred to the outer finally so the timeout
@@ -463,7 +464,8 @@ export const aiApi = {
    * @param {function}    onProvider    - Called with the active provider name once it's known
    * @returns {{ modelUsed: string }}   - Which model actually produced the response
    */
-  chatStreamResilient: async (data, onDelta, onStatus, outerSignal, onProvider, onSources, onConfidence) => {
+  chatStreamResilient: async (data, onDelta, onStatus, outerSignal, onProvider, onSources, onConfidence, expectedAuthScope) => {
+    const current=()=>!outerSignal?.aborted&&(expectedAuthScope===undefined||(!!expectedAuthScope&&expectedAuthScope===getAuthToken()));
     if (!navigator.onLine) {
       const err = new Error("No internet connection. Please check your network and try again.");
       err.code = "OFFLINE";
@@ -479,7 +481,7 @@ export const aiApi = {
       const modelLabel = MODEL_LABELS[modelName] || modelName;
       const attemptData = { ...data, model: modelName };
 
-      if (outerSignal?.aborted) {
+      if (!current()) {
         throw new DOMException("Cancelled", "AbortError");
       }
 
@@ -493,7 +495,7 @@ export const aiApi = {
         onStatus?.({ stage: "switching", text: `Switching to ${modelLabel}...`, model: modelLabel });
         await sleep(delay - 400);
 
-        if (outerSignal?.aborted) {
+        if (!current()) {
           throw new DOMException("Cancelled", "AbortError");
         }
       }
@@ -508,14 +510,16 @@ export const aiApi = {
           onProvider,
           onSources,
           onConfidence,
+          expectedAuthScope,
         );
 
+        if(!current())throw new DOMException("Cancelled", "AbortError");
         onStatus?.(null);
         return { modelUsed: modelName };
       } catch (err) {
         // Only propagate AbortErrors that the CALLER initiated (outerSignal aborted).
         // AbortErrors from our internal timeout signal should retry with the next model.
-        if (err?.name === "AbortError" && outerSignal?.aborted) throw err;
+        if (!current()) throw new DOMException("Cancelled", "AbortError");
 
         lastError = err;
         const status = err.status;

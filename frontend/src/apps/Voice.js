@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { aiApi, memoryApi } from "../lib/api";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { aiApi, getAuthToken } from "../lib/api";
 import {
   browserSpeak,
   cancelSpeech,
@@ -24,7 +24,7 @@ import { parseActions, executeActions, buildActionSummary } from "../lib/cortexA
 import { useOS } from "../context/OSContext";
 import { toast } from "sonner";
 import { normalizeTranscript } from "../lib/speechCorrection.js";
-import { trackEvent } from "../lib/activityTimeline";
+import { authTransition } from "../lib/browserSession";
 import VoiceWaveform from "../components/VoiceWaveform";
 import CyberOrb from "../components/CyberOrb";
 import useVoiceRecognition from "./Voice/hooks/useVoiceRecognition";
@@ -37,22 +37,12 @@ function buildVoiceContextPrompt(windows, activeId) {
   const timeStr = now.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
   const dateStr = now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
 
-  const userLocation = (() => {
-    try { const raw = localStorage.getItem("cortex_user_location"); return raw ? JSON.parse(raw) : null; }
-    catch { return null; }
-  })();
-
   const openWindows = windows || [];
   const activeWindow = openWindows.find(w => w.id === activeId);
   const openAppIds = [...new Set(openWindows.map(w => w.app).filter(Boolean))];
 
   let prompt = "You are OmniverseOS Cortex — a friendly, witty cyberpunk AI assistant living inside an operating system.\n\n";
   prompt += `Current time: ${timeStr}, ${dateStr}\n`;
-  if (userLocation?.city) {
-    const loc = [userLocation.city, userLocation.region, userLocation.country].filter(Boolean).join(", ");
-    prompt += `User location: ${loc}\n`;
-    prompt += `Always tailor answers to this region (prices, availability, local brands, variants) unless the user specifies otherwise.\n`;
-  }
   prompt += "\n=== CURRENT OS STATE ===\n";
   if (activeWindow?.app) prompt += `Active app: ${activeWindow.app}\n`;
   if (openAppIds.length > 0) {
@@ -64,7 +54,6 @@ function buildVoiceContextPrompt(windows, activeId) {
 }
 
 // ── Constants ──────────────────────────────────────────────────────────────
-const VOICE_SESSION_KEY  = "cortex_voice_history";
 const MAX_HISTORY_PAIRS  = 15;
 const SILENCE_TIMEOUT_MS = 2400; // continuous=true: stop after 2.4s silence
 const NETWORK_RETRY_MAX  = 2;    // transient network errors — retry up to 2×
@@ -105,20 +94,6 @@ const TIMEOUT_OPTIONS = [
   { value: "30",    label: "30 min" },
   { value: "60",    label: "1 hour" },
 ];
-
-// ── Session storage helpers ───────────────────────────────────────────────
-function loadVoiceHistory() {
-  try {
-    const raw = localStorage.getItem(VOICE_SESSION_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch { return []; }
-}
-
-function saveVoiceHistory(history) {
-  try { localStorage.setItem(VOICE_SESSION_KEY, JSON.stringify(history)); } catch {}
-}
 
 // ── Markdown stripper ─────────────────────────────────────────────────────
 function stripMarkdown(text) {
@@ -670,11 +645,26 @@ function Card({ children, style }) {
 
 // ── Main component ────────────────────────────────────────────────────────
 export default function Voice() {
+  const [identity,setIdentity]=useState(()=>({scope:getAuthToken(),epoch:0}));
+  useLayoutEffect(()=>{
+    const changed=e=>{if(authTransition(e))setIdentity(v=>({scope:getAuthToken(),epoch:v.epoch+1}));};
+    window.addEventListener("omniverse:auth-changed",changed);
+    window.addEventListener("storage",changed);
+    return()=>{window.removeEventListener("omniverse:auth-changed",changed);window.removeEventListener("storage",changed);};
+  },[]);
+  if(!identity.scope||identity.scope!==getAuthToken())return <div data-testid="voice-app" role="status" className="p-5 text-white">Sign in to open a voice session.</div>;
+  return <VoiceSession key={identity.epoch} scope={identity.scope}/>;
+}
+
+function newVoiceSessionId(){
+  return "voice-"+Array.from(window.crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
+}
+function VoiceSession({scope}) {
   const [phase, setPhase]                       = useState("idle");
   const [transcript, setTranscript]             = useState("");
   const [interimText, setInterimText]           = useState("");
-  const [conversation, setConversation]         = useState(loadVoiceHistory);
-  const [settings, setSettings]                 = useState(loadVoiceSettings);
+  const [conversation, setConversation]         = useState([]);
+  const [settings, setSettings]                 = useState(()=>({...loadVoiceSettings(),wakeWordEnabled:false,bargeIn:false}));
   const [activeView, setActiveView]             = useState("voice");
   const [availableVoices, setAvailableVoices]   = useState([]);
   const [previewingVoice, setPreviewingVoice]   = useState(null);
@@ -695,6 +685,10 @@ export default function Voice() {
   const { openApp, windows, activeId } = useOS();
 
   const mountedRef          = useRef(true);
+  const retiredRef          = useRef(false);
+  const [initialSessionId] = useState(newVoiceSessionId);
+  const sessionIdRef = useRef(initialSessionId);
+  const active = useCallback(()=>mountedRef.current&&!retiredRef.current&&getAuthToken()===scope,[scope]);
   const historyScrollRef    = useRef(null);
   const previewTimerRef     = useRef(null);
   const startedRef          = useRef(false);
@@ -717,7 +711,6 @@ export default function Voice() {
   const startListeningRef   = useRef(null);
   const windowsRef          = useRef(windows);
   const activeIdRef         = useRef(activeId);
-  const sessionClearedRef   = useRef(false);
   const silenceTimerRef     = useRef(null);
   // Waveform animation refs (simulated — no getUserMedia conflict with SpeechRecognition)
   const animFrameRef        = useRef(null);
@@ -747,11 +740,7 @@ export default function Voice() {
 
   // Build greeting on mount + when conversation changes
   useEffect(() => {
-    const user = (() => {
-      try { const u = JSON.parse(localStorage.getItem("cortex_user") || "{}"); return u?.name || null; }
-      catch { return null; }
-    })();
-    setGreeting(getContextGreeting(conversation, user));
+    setGreeting(getContextGreeting([], null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -785,6 +774,29 @@ export default function Voice() {
     setIsAtBottom(distFromBottom < 80);
   }, []);
 
+  const retire = useCallback(()=>{
+    mountedRef.current=false;
+    startedRef.current=false;
+    speechGenerationRef.current++;
+    abortRef.current?.abort();
+    for(const timer of [autoListenTimerRef,timeoutTimerRef,silenceTimerRef,previewTimerRef])clearTimeout(timer.current);
+    for(const ref of [recogRef,wakeRecogRef,bargeInRecogRef]){
+      const r=ref.current;ref.current=null;
+      if(r){r.onresult=null;r.onerror=null;r.onend=null;try{r.abort();}catch{try{r.stop();}catch{}}}
+    }
+    bargeInActiveRef.current=false;
+    cancelSpeechRef.current?.();cancelSpeechRef.current=null;
+    cancelSpeech();
+    cancelAnimationFrame(animFrameRef.current);animFrameRef.current=null;
+    transcriptRef.current="";conversationRef.current=[];
+  },[]);
+  useLayoutEffect(()=>{
+    mountedRef.current=true;
+    const revoke=e=>{if(authTransition(e)){retiredRef.current=true;retire();}};
+    window.addEventListener("omniverse:auth-changed",revoke);window.addEventListener("storage",revoke);
+    return()=>{retire();window.removeEventListener("omniverse:auth-changed",revoke);window.removeEventListener("storage",revoke);};
+  },[retire]);
+
   // Load browser voices
   useEffect(() => {
     mountedRef.current = true;
@@ -807,23 +819,8 @@ export default function Voice() {
     };
     window.speechSynthesis?.addEventListener("voiceschanged", onChanged);
 
-    const localLenAtMount = conversationRef.current.length;
-    aiApi.history("main").then((msgs) => {
-      if (!mountedRef.current || !Array.isArray(msgs) || msgs.length === 0) return;
-      if (startedRef.current || phaseRef.current !== "idle" || sessionClearedRef.current) return;
-      const voiceHistory = msgs
-        .filter((m) => m.content && !m.pending && !m.error)
-        .slice(-MAX_HISTORY_PAIRS * 2)
-        .map((m) => ({ role: m.role, content: String(m.content) }));
-      if (voiceHistory.length > localLenAtMount && conversationRef.current.length === localLenAtMount) {
-        setConversation(voiceHistory);
-        conversationRef.current = voiceHistory;
-        saveVoiceHistory(voiceHistory);
-      }
-    }).catch(() => {});
-
     return () => {
-      mountedRef.current = false;
+      retire();
       speechGenerationRef.current += 1;
       window.speechSynthesis?.removeEventListener("voiceschanged", onChanged);
       clearTimeout(autoListenTimerRef.current);
@@ -841,17 +838,34 @@ export default function Voice() {
   }, []);
 
   const resetConversation = useCallback((silent = false) => {
-    sessionClearedRef.current = true;
+    if(!active())return;
+    abortRef.current?.abort();
+    speechGenerationRef.current++;
+    cancelSpeechRef.current?.();cancelSpeechRef.current=null;
+    cancelSpeech();
+    clearTimeout(autoListenTimerRef.current);
+    clearTimeout(silenceTimerRef.current);
+    clearTimeout(previewTimerRef.current);
+    startedRef.current=false;
+    bargeInActiveRef.current=false;
+    for(const ref of [recogRef,bargeInRecogRef]){
+      const r=ref.current;ref.current=null;
+      if(r){r.onend=null;r.onerror=null;r.onresult=null;try{r.abort();}catch{try{r.stop();}catch{}}}
+    }
+    transcriptRef.current="";
+    setPhase("idle");
+    setHistoryBadge(0);
+    sessionIdRef.current=newVoiceSessionId();
+    conversationRef.current=[];
     setConversation([]);
-    saveVoiceHistory([]);
     setSessionTurnCount(0);
     setTranscript("");
     setInterimText("");
     setDetectedEmotion("neutral");
     if (!silent) {
-      toast.success("Conversation cleared", { duration: 2000, style: { fontSize: 12 } });
+      toast.success("Local conversation cleared", { duration: 2000, style: { fontSize: 12 } });
     }
-  }, []);
+  }, [active]);
 
   // Conversation timeout
   useEffect(() => {
@@ -868,17 +882,18 @@ export default function Voice() {
 
   // Settings helpers
   const updateSettings = useCallback((patch) => {
+    if(!active())return false;
     const next=commitVoiceSettings(patch);
     if(!next){toast.error("Voice preference could not be saved.");return false;}
     const merged={...settingsRef.current,...patch,...sharedSpeechPreferences(next)};
     settingsRef.current=merged;setSettings(merged);return true;
-  }, []);
+  }, [active]);
 
   // Live preview
   const triggerLivePreview = useCallback((patch) => {
     clearTimeout(previewTimerRef.current);
     previewTimerRef.current = setTimeout(() => {
-      if(!mountedRef.current||phaseRef.current!=="idle")return;
+      if(!active()||phaseRef.current!=="idle")return;
       cancelSpeechRef.current?.();
       cancelSpeechRef.current = null;
       window.speechSynthesis?.cancel();
@@ -898,7 +913,7 @@ export default function Voice() {
           onStart: () => {},
           onEnd: done,
           onError: () => {
-            if (!isBrowserTTSSupported()) { done(); return; }
+            if (!active() || !isBrowserTTSSupported()) { done(); return; }
             cancelSpeechRef.current = browserSpeak(phrase, {
               rate: merged.rate || 1.0, pitch: merged.pitch || 1.0, volume: merged.volume ?? 1.0,
               onEnd: done, onError: done,
@@ -921,14 +936,14 @@ export default function Voice() {
 
   // Conversation helpers
   const appendToConversation = useCallback((role, content) => {
+    if(!active())return;
     setConversation((prev) => {
       const next = [...prev, { role, content, ts: Date.now() }];
       const trimmed = next.slice(-(MAX_HISTORY_PAIRS * 2));
-      saveVoiceHistory(trimmed);
       return trimmed;
     });
     setHistoryBadge((b) => b + 1);
-  }, []);
+  }, [active]);
 
   // Stop speaking
   const stopSpeaking = useCallback(() => {
@@ -946,7 +961,7 @@ export default function Voice() {
 
   // Browser TTS speak
   const speakBrowser = useCallback((rawText) => {
-    if (!rawText?.trim()) return;
+    if (!active() || !rawText?.trim()) return;
     const cleanText = stripMarkdown(rawText);
     if (!cleanText) return;
 
@@ -980,6 +995,7 @@ export default function Voice() {
     };
 
     const browserFallback = () => {
+      if(!active())return;
       if (!isBrowserTTSSupported()) {
         setVoiceError("Voice synthesis not supported in this browser.");
         if (mountedRef.current) setPhase("idle");
@@ -1062,6 +1078,7 @@ export default function Voice() {
   // continuous=true + silence detection timer drives stop.
   // langOverride is used for the language-not-supported en-US fallback retry.
   const startListening = useCallback((initialText = "", langOverride = null) => {
+    if(!active())return;
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
       // Persistent error state — not just a transient toast — so the UI
@@ -1119,6 +1136,7 @@ export default function Voice() {
     resetSilenceTimer();
 
     r.onresult = (e) => {
+      if(!active()||recogRef.current!==r)return;
       resetSilenceTimer(); // extend window on every result
       networkRetryCountRef.current = 0; // successful speech resets the retry counter
       let finalText = "";
@@ -1146,6 +1164,7 @@ export default function Voice() {
     };
 
     r.onerror = (e) => {
+      if(!active()||recogRef.current!==r)return;
       clearTimeout(silenceTimerRef.current);
       startedRef.current = false;
       if (mountedRef.current) {
@@ -1230,6 +1249,8 @@ export default function Voice() {
     };
 
     r.onend = async () => {
+      if(!active()||recogRef.current!==r)return;
+      recogRef.current=null;
       clearTimeout(silenceTimerRef.current);
       startedRef.current = false;
       const text = transcriptRef.current.trim();
@@ -1259,12 +1280,13 @@ export default function Voice() {
       setLastActivityTime(Date.now());
       setPhase("thinking");
 
+      const sessionId=sessionIdRef.current;
       const detectedActions = parseActions(text);
       let actionResults = [];
       if (detectedActions.length > 0) {
         actionResults = await executeActions(detectedActions, { openApp }).catch(() => []);
       }
-      if (!mountedRef.current) return;
+      if (!active()||sessionId!==sessionIdRef.current) return;
 
       abortRef.current?.abort();
       const ctrl = new AbortController();
@@ -1275,9 +1297,6 @@ export default function Voice() {
       }));
 
       try {
-        let fetchedMemories = [];
-        try { fetchedMemories = await memoryApi.relevant(text, 5); } catch {}
-
         let systemPrompt = buildVoiceContextPrompt(windowsRef.current, activeIdRef.current);
         if (detectedActions.length) {
           systemPrompt += "\n\nOS action receipt: " + JSON.stringify({
@@ -1286,14 +1305,6 @@ export default function Voice() {
               ? actionResults.filter(r => !r.success).map(r => r.action.label || r.action.type)
               : detectedActions.map(a => a.label || a.type),
           }) + "\nOnly acknowledge confirmed actions as completed; if nothing was confirmed, say so.";
-        }
-
-        if (fetchedMemories.length > 0) {
-          systemPrompt += "\n\n=== CORTEX LONG-TERM MEMORY ===\n";
-          systemPrompt += "Permanently remembered facts. Use naturally without re-asking.\n";
-          fetchedMemories.forEach((m, i) => {
-            systemPrompt += `${i + 1}. [${m.category}] ${m.content}\n`;
-          });
         }
 
         systemPrompt += `\n\n=== VOICE RESPONSE RULES — follow strictly ===
@@ -1310,23 +1321,23 @@ export default function Voice() {
         let fullResponse = "";
         await aiApi.chatStreamResilient(
           {
-            session_id: "main",
+            session_id: sessionId,
             message: text,
             provider: "gemini",
             model: "gemini-2.5-flash",
             history: historyToSend,
             system: systemPrompt,
           },
-          (delta) => { fullResponse += delta; },
+          (delta) => { if(active()&&!ctrl.signal.aborted)fullResponse += delta; },
           // onStatus — discard partial content when a provider retry is triggered
           // so the TTS doesn't speak a fragment from the failed attempt followed
           // by the full response from the retry (duplicate/garbled output).
           (status) => {
             if (status?.stage === "switching") fullResponse = "";
           },
-          ctrl.signal,
+          ctrl.signal, undefined, undefined, undefined, scope,
         );
-        if (!mountedRef.current || ctrl.signal.aborted) return;
+        if (!active() || ctrl.signal.aborted || sessionId!==sessionIdRef.current) return;
 
         // Strip any internal CMD syntax that may have leaked into the voice response.
         // CMD tags ([CMD:...]) are meant for the desktop UI action system, not TTS.
@@ -1336,11 +1347,6 @@ export default function Voice() {
           appendToConversation("user", text);
           appendToConversation("assistant", cleanResponse);
           setSessionTurnCount((n) => n + 1);
-          // Feed transcript into the activity timeline so voice commands
-          // appear in Universal Search under the voice_command source.
-          try { trackEvent("voice_command", { text: text.slice(0, 120) }); } catch {}
-          memoryApi.extract(text, cleanResponse).catch(() => {});
-
           if (settingsRef.current.voiceFeedback) {
             speakBrowser(cleanResponse);
           } else {
@@ -1352,7 +1358,7 @@ export default function Voice() {
         }
       } catch (err) {
         if (err?.name === "AbortError") return; // user cancelled — not a failure
-        if (!mountedRef.current) return;
+        if (!active()||sessionId!==sessionIdRef.current) return;
         setPhase("idle");
 
         // Categorise the failure so the toast is informative, not generic.
@@ -1382,7 +1388,7 @@ export default function Voice() {
       setPhase("idle");
       toast.error("Failed to start microphone. Please try again.");
     }
-  }, [speakBrowser, openApp, appendToConversation, resetConversation]);
+  }, [speakBrowser, openApp, appendToConversation, resetConversation, active, scope]);
 
   useEffect(() => { startListeningRef.current = startListening; }, [startListening]);
 
@@ -1396,6 +1402,7 @@ export default function Voice() {
 
   // ── Wake word ─────────────────────────────────────────────────────────────
   const startWakeWord = useCallback(() => {
+    if(!active()||!settingsRef.current.wakeWordEnabled)return;
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) return;
     if (wakeRecogRef.current) return;
@@ -1406,6 +1413,7 @@ export default function Voice() {
     r.lang           = "en-US";
 
     r.onresult = (e) => {
+      if(!active()||wakeRecogRef.current!==r)return;
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const transcript = (e.results[i][0]?.transcript || "").toLowerCase();
         if (
@@ -1425,6 +1433,7 @@ export default function Voice() {
     };
 
     r.onerror = (e) => {
+      if(!active()||wakeRecogRef.current!==r)return;
       if (e.error === "aborted") return;
       setTimeout(() => {
         if (mountedRef.current && settingsRef.current.wakeWordEnabled) {
@@ -1435,6 +1444,7 @@ export default function Voice() {
     };
 
     r.onend = () => {
+      if(!active()||wakeRecogRef.current!==r)return;
       wakeRecogRef.current = null;
       if (mountedRef.current && settingsRef.current.wakeWordEnabled) {
         setTimeout(() => { if (mountedRef.current) startWakeWord(); }, 500);
@@ -1443,10 +1453,11 @@ export default function Voice() {
 
     wakeRecogRef.current = r;
     try { r.start(); } catch { wakeRecogRef.current = null; }
-  }, [startListening]);
+  }, [startListening, active]);
 
   const stopWakeWord = useCallback(() => {
     if (wakeRecogRef.current) {
+      wakeRecogRef.current.onresult = null;
       wakeRecogRef.current.onend  = null;
       wakeRecogRef.current.onerror = null;
       try { wakeRecogRef.current.stop(); } catch {}
@@ -1470,6 +1481,7 @@ export default function Voice() {
   }, []);
 
   const startBargeInDetector = useCallback(() => {
+    if(!active())return;
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR || !settingsRef.current.bargeIn) return;
     if (bargeInRecogRef.current) return; // already running
@@ -1478,7 +1490,7 @@ export default function Voice() {
     bargeTranscriptRef.current = "";
 
     const tryStart = () => {
-      if (!bargeInActiveRef.current || !mountedRef.current) return;
+      if (!bargeInActiveRef.current || !active()) return;
       if (bargeInRecogRef.current) return;
 
       const r = new SR();
@@ -1488,6 +1500,7 @@ export default function Voice() {
       r.maxAlternatives = 1;
 
       r.onresult = (e) => {
+        if(!active()||bargeInRecogRef.current!==r)return;
         let latestTranscript = "";
         for (let i = e.resultIndex; i < e.results.length; i++) {
           const transcript = (e.results[i][0]?.transcript || "").trim();
@@ -1527,6 +1540,7 @@ export default function Voice() {
       };
 
       r.onerror = (e) => {
+        if(!active()||bargeInRecogRef.current!==r)return;
         bargeInRecogRef.current = null;
         // Suppress aborted / no-speech / not-allowed — don't log noise
         if (e.error === "aborted" || e.error === "not-allowed") return;
@@ -1537,6 +1551,7 @@ export default function Voice() {
       };
 
       r.onend = () => {
+        if(!active()||bargeInRecogRef.current!==r)return;
         bargeInRecogRef.current = null;
         // Auto-restart so detector stays alive for the full TTS duration
         if (bargeInActiveRef.current && phaseRef.current === "speaking") {
@@ -1603,6 +1618,7 @@ export default function Voice() {
 
   // ── Main button click ─────────────────────────────────────────────────────
   const handleMicClick = useCallback(() => {
+    if(!active())return;
     // Unlock AudioContext on first user tap — required on Android Chrome for TTS.
     // Must happen inside a gesture handler (not async) to satisfy the browser's
     // "audio was started by user gesture" security requirement.
@@ -1625,10 +1641,11 @@ export default function Voice() {
     } else {
       startListening();
     }
-  }, [phase, startListening, stopListening, stopSpeaking]);
+  }, [phase, startListening, stopListening, stopSpeaking, active]);
 
   // ── Voice preview ─────────────────────────────────────────────────────────
   const handleVoicePreview = useCallback((voiceName) => {
+    if(!active())return;
     if (previewingVoice === voiceName) {
       cancelSpeech();
       setPreviewingVoice(null);
@@ -1640,7 +1657,8 @@ export default function Voice() {
     const allRaw = window.speechSynthesis?.getVoices() || [];
     const voiceObj = allRaw.find((v) => v.name === voiceName) || null;
 
-    browserSpeak("Hello, I'm Cortex. Ready to assist.", {
+    cancelSpeechRef.current?.();
+    cancelSpeechRef.current=browserSpeak("Hello, I'm Cortex. Ready to assist.", {
       voice: voiceObj,
       rate: settingsRef.current.rate || 1.0,
       pitch: settingsRef.current.pitch || 1.0,
@@ -1653,7 +1671,7 @@ export default function Voice() {
         }
       },
     });
-  }, [previewingVoice]);
+  }, [previewingVoice, active]);
 
   // ── Replay last response ──────────────────────────────────────────────────
   const replayLast = useCallback(() => {
@@ -2048,7 +2066,7 @@ export default function Voice() {
               fontSize: 10, letterSpacing: "0.14em", textTransform: "uppercase",
               color: "rgba(74,158,255,0.65)",
             }}>
-              Conversation Memory
+              Current voice session
               {conversation.length > 0 && (
                 <span style={{ color: "rgba(255,255,255,0.2)", marginLeft: 10 }}>
                   {Math.ceil(conversation.length / 2)} turns
@@ -2060,6 +2078,7 @@ export default function Voice() {
                 <>
                   <button
                     onClick={() => {
+                      if(!active())return;
                       const text = conversation.map((m) =>
                         `[${m.role === "user" ? "You" : "Cortex"}]  ${m.content}`
                       ).join("\n\n");
@@ -2098,6 +2117,7 @@ export default function Voice() {
             </div>
           </div>
 
+          <p className="px-4 py-2 text-xs text-slate-400">This log stays in the open voice session. AI requests may be retained in server chat history. Clear only resets this log, not server records. Unassigned legacy logs are not loaded. This voice window does not automatically load or create separate Cortex Memory records.</p>
           {conversation.length === 0 ? (
             <div style={{ display: "flex", flexDirection: "column", alignItems: "center", padding: "60px 24px", textAlign: "center" }}>
               <i className="fa-solid fa-wave-square" style={{ fontSize: 36, color: "rgba(74,158,255,0.15)", marginBottom: 16 }} />
@@ -2327,7 +2347,7 @@ export default function Voice() {
           <Card>
             <SectionHeader label="Voice Matrix" />
             <p style={{ fontSize: 11, color: "rgba(255,255,255,0.3)", marginBottom: 14, marginTop: -4, lineHeight: 1.6 }}>
-              Browser-local settings shared with Settings. Engine choice is a preference, not proof of service availability or quality. {voiceRouteDescription(settings.voiceEngine)} Some fallback services may have usage costs.
+              Microphone wake and interruption must be enabled again for each voice session. Browser-local speech settings shared with Settings. Engine choice is a preference, not proof of service availability or quality. {voiceRouteDescription(settings.voiceEngine)} Some fallback services may have usage costs.
             </p>
 
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 16 }}>
@@ -2472,6 +2492,7 @@ export default function Voice() {
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
+                          if(!active())return;
                           if (isPreviewing) {
                             cancelSpeechRef.current?.();
                             cancelSpeechRef.current = null;
