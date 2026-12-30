@@ -402,3 +402,92 @@ test("Voice memory oversize content is not silently truncated or persisted",asyn
   expect(screen.queryByRole("textbox",{name:"Memory text"})).not.toBeInTheDocument();expect(adapter).not.toHaveBeenCalled();
  }finally{stream.mockRestore();fake.restore();}
 });
+
+const contextMemory=(id,title,content,extra={})=>({id,title,content,category:"Other",importance_score:.5,pinned:false,never_forget:false,created_at:null,updated_at:null,last_used:null,use_count:0,indexing:"keyword_only",...extra});
+const contextBoard=items=>({schema:1,limit:200,has_more:false,invalid_count:0,items});
+
+test("Voice reads memory only on explicit picker and sends only selected visible fields in one proven capture",async()=>{
+ const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockImplementation(async(data,delta)=>delta("Fixture answer"));
+ commitVoiceSettings({voiceFeedback:false,autoResumeListen:false});
+ const a=contextMemory("fixture-1","Fixture selection","Fixture context alpha",{secret:"not selected",vector:[1,2],user_id:"not sent"});
+ const b=contextMemory("fixture-2","Fixture not selected","Fixture context beta");
+ adapter.mockImplementation(async c=>({config:c,status:200,statusText:"OK",headers:{},data:contextBoard([a,b])}));
+ try{
+  await act(async()=>render(<Voice/>));
+  fireEvent.click(screen.getByRole("button",{name:"MISSION LOG"}));expect(adapter).not.toHaveBeenCalled();
+  await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Choose memory for one voice turn"}));});
+  expect(adapter).toHaveBeenCalledTimes(1);expect(adapter.mock.calls[0][0].url).toBe("/memories/board");expect(adapter.mock.calls[0][0].headers.Authorization).toBe("Bearer voice-fixture");
+  expect(fake.instances).toHaveLength(0);expect(stream).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("checkbox",{name:"Select memory: Fixture selection"}));
+  expect(stream).not.toHaveBeenCalled();fireEvent.click(screen.getByRole("button",{name:"Start voice turn with selected memory"}));
+  expect(fake.instances).toHaveLength(1);expect(screen.getAllByRole("status").some(x=>x.textContent.includes("1 explicitly selected memory for this voice turn only"))).toBe(true);
+  const recog=fake.instances[0];act(()=>utter(recog,"tell me a story"));await act(async()=>{await recog.onend();});
+  expect(stream).toHaveBeenCalledTimes(1);
+  const req=stream.mock.calls[0][0];expect(req.message).toBe("tell me a story");expect(req.system).toContain('USER-APPROVED MEMORY CONTEXT FOR THIS TURN ONLY');
+  expect(req.system).toContain(JSON.stringify([{title:a.title,content:a.content,category:a.category}]));
+  expect(req.system).not.toMatch(/Fixture context beta|not selected|not sent|fixture-1|"vector"/);
+  expect(screen.queryAllByRole("status").some(x=>x.textContent.includes("explicitly selected memory for this voice turn"))).toBe(false);
+  fireEvent.click(screen.getByRole("button",{name:"Fixture microphone"}));
+  const next=fake.instances[1];act(()=>utter(next,"tell me another story"));await act(async()=>{await next.onend();});
+  expect(stream).toHaveBeenCalledTimes(2);expect(stream.mock.calls[1][0].system).not.toContain("Fixture context alpha");expect(JSON.stringify(stream.mock.calls[1][0].history)).not.toContain("Fixture context alpha");
+  expect(adapter).toHaveBeenCalledTimes(1);
+ }finally{stream.mockRestore();fake.restore();}
+});
+
+test("Voice memory selection rejects oversized data, never falls back to legacy provider or sends on review only",async()=>{
+ const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockResolvedValue();
+ const a=contextMemory("large","Fixture large","x".repeat(3100));
+ adapter.mockImplementation(async c=>({config:c,status:200,statusText:"OK",headers:{},data:contextBoard([a])}));
+ try{
+  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"MISSION LOG"}));
+  await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Choose memory for one voice turn"}));});
+  fireEvent.click(screen.getByRole("checkbox",{name:"Select memory: Fixture large"}));
+  expect(screen.getByText(/at most 3,000 characters/)).toBeInTheDocument();expect(screen.getByRole("checkbox",{name:"Select memory: Fixture large"})).not.toBeChecked();
+  expect(screen.getByRole("button",{name:"Start voice turn with selected memory"})).toBeDisabled();
+  fireEvent.click(screen.getByRole("button",{name:"Close memory selection"}));expect(adapter).toHaveBeenCalledTimes(1);expect(stream).not.toHaveBeenCalled();expect(fake.instances).toHaveLength(0);
+  adapter.mockImplementation(async c=>({config:c,status:200,statusText:"OK",headers:{},data:[a]}));
+  await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Choose memory for one voice turn"}));});
+  expect(screen.getByText(/Memory Board unavailable/)).toBeInTheDocument();
+  expect(adapter.mock.calls.map(([c])=>c.url)).toEqual(["/memories/board","/memories/board"]);
+ }finally{stream.mockRestore();fake.restore();}
+});
+
+test("Clear aborts a pending explicit memory list and prevents late data from appearing",async()=>{
+ const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockResolvedValue();
+ let finish;adapter.mockImplementation(c=>new Promise(resolve=>{finish=()=>resolve({config:c,status:200,statusText:"OK",headers:{},data:contextBoard([contextMemory("a","Fixture late","Fixture context")])});}));
+ try{
+  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"MISSION LOG"}));
+  await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Choose memory for one voice turn"}));await Promise.resolve();});
+  const signal=adapter.mock.calls[0][0].signal;expect(signal.aborted).toBe(false);
+  fireEvent.click(screen.getByRole("button",{name:"Clear"}));expect(signal.aborted).toBe(true);
+  await act(async()=>{finish();});expect(screen.queryByText("Fixture late")).not.toBeInTheDocument();expect(stream).not.toHaveBeenCalled();expect(fake.instances).toHaveLength(0);
+ }finally{stream.mockRestore();fake.restore();}
+});
+
+test("Account retirement invalidates selected-memory capture before a transcript can be sent",async()=>{
+ const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockResolvedValue();
+ const a=contextMemory("a","Fixture selection","Fixture selected");
+ adapter.mockImplementation(async c=>({config:c,status:200,statusText:"OK",headers:{},data:contextBoard([a])}));
+ try{
+  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"MISSION LOG"}));
+  await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Choose memory for one voice turn"}));});
+  fireEvent.click(screen.getByRole("checkbox",{name:"Select memory: Fixture selection"}));fireEvent.click(screen.getByRole("button",{name:"Start voice turn with selected memory"}));
+  const r=fake.instances[0],end=r.onend;act(()=>utter(r,"tell me a story"));
+  await act(async()=>{setAuthToken("fixture-B");setAuthToken("voice-fixture");});expect(r.abort).toHaveBeenCalled();
+  await act(async()=>{await end();});expect(stream).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"MISSION LOG"}));expect(screen.queryByText("Fixture selected")).not.toBeInTheDocument();
+ }finally{stream.mockRestore();fake.restore();}
+});
+
+test("Discard selected voice turn aborts its capture and sends no selected context",async()=>{
+ const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockResolvedValue();
+ adapter.mockImplementation(async c=>({config:c,status:200,statusText:"OK",headers:{},data:contextBoard([contextMemory("a","Fixture selection","Fixture discarded")])}));
+ try{
+  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"MISSION LOG"}));
+  await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"Choose memory for one voice turn"}));});
+  fireEvent.click(screen.getByRole("checkbox",{name:"Select memory: Fixture selection"}));fireEvent.click(screen.getByRole("button",{name:"Start voice turn with selected memory"}));
+  const r=fake.instances[0],end=r.onend;act(()=>utter(r,"tell me a story"));
+  fireEvent.click(screen.getByRole("button",{name:"Discard selected voice turn"}));expect(r.abort).toHaveBeenCalledTimes(1);
+  await act(async()=>{await end();});expect(stream).not.toHaveBeenCalled();expect(screen.queryByRole("button",{name:"Discard selected voice turn"})).not.toBeInTheDocument();
+ }finally{stream.mockRestore();fake.restore();}
+});
