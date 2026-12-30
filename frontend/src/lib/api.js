@@ -556,6 +556,13 @@ export const crud = (resource) => ({
   remove: (id) => api.delete(`/${resource}/${id}`).then((r) => r.data),
 });
 
+export const photoLibraryApi = {
+  list:(params,scope,signal)=>api.get("/photos/library",{params,expectedAuthScope:scope,signal}).then(r=>r.data),
+  upload:(data,scope,signal)=>api.post("/photos/library",data,{expectedAuthScope:scope,signal}).then(r=>r.data),
+  asset:(id,scope,signal)=>api.get("/photos/library/"+encodeURIComponent(id),{expectedAuthScope:scope,signal}).then(r=>r.data),
+  favorite:(id,data,scope,signal)=>api.patch("/photos/library/"+encodeURIComponent(id)+"/favorite",data,{expectedAuthScope:scope,signal}).then(r=>r.data),
+  remove:(id,data,scope,signal)=>api.delete("/photos/library/"+encodeURIComponent(id),{data,expectedAuthScope:scope,signal}).then(r=>r.data),
+};
 export const imageWorkspaceApi = {
   status:(scope,signal)=>api.get("/ai/image/workspace/status",{expectedAuthScope:scope,signal}).then(r=>r.data),
   history:(scope,signal)=>api.get("/ai/image/workspace/history",{expectedAuthScope:scope,signal}).then(r=>r.data),
