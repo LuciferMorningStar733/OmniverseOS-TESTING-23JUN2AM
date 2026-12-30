@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   processOmniverseZero,
@@ -12,49 +12,68 @@ import {
   getImpossibleSynthesis,
   getOmniverseVerdict,
   runLiveOmniverseZero,
+  zeroModeInput,
+  zeroAnalysisLabel,
 } from "../lib/cortexZeroEngine";
 
 export default function OmniverseZero() {
   const [inputText, setInputText] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
   const [activeTab, setActiveTab] = useState("zero"); // "zero" | "warroom" | "collider" | "missing" | "timemachine" | "dontsolve" | "branches" | "finalboss" | "synthesis" | "verdict"
-  const [aiColliderResult, setAiColliderResult] = useState(null);
+  const [modeResults, setModeResults] = useState({});
+  const requestInFlight = useRef(false);
 
   // Collide inputs
-  const [itemA, setItemA] = useState("OmniverseOS Web Desktop");
-  const [itemB, setItemB] = useState("Voice AI Memory Core");
+  const [itemA, setItemA] = useState("");
+  const [itemB, setItemB] = useState("");
 
-  // Computed data
-  const zeroData = useMemo(() => processOmniverseZero(inputText), [inputText]);
-  const warRoomData = useMemo(() => runAIWarRoomPanel(inputText), [inputText]);
-  const colliderData = useMemo(() => collidePossibilities(itemA, itemB), [itemA, itemB]);
-  const missingData = useMemo(() => getWhatAmIMissing(inputText), [inputText]);
-  const timeMachineData = useMemo(() => getProblemTimeMachine(inputText), [inputText]);
-  const dontSolveData = useMemo(() => getDontSolveItYetEngine(inputText), [inputText]);
-  const branchesData = useMemo(() => getOmniverseBranches(), []);
-  const finalBossData = useMemo(() => runFinalBossAudit(inputText), [inputText]);
-  const synthesisData = useMemo(() => getImpossibleSynthesis(), []);
-  const verdictData = useMemo(() => getOmniverseVerdict(inputText), [inputText]);
+  // Submit only the selected specialist, on explicit user action. Cache
+  // results by exact input signature so edits never show another scenario.
+  const payloadFor = (mode) => zeroModeInput(mode, inputText, itemA, itemB);
+  const resultFor = (mode) => {
+    const record = modeResults[mode];
+    return record?.signature === JSON.stringify(payloadFor(mode)) ? record.data : null;
+  };
+  const currentResult = resultFor(activeTab);
+  const analysisLabel = zeroAnalysisLabel(currentResult, activeTab);
+  const zeroResult = resultFor("zero");
+  const zeroData = useMemo(() => processOmniverseZero(inputText, zeroResult), [inputText, zeroResult]);
+  const aiColliderResult = zeroAnalysisLabel(zeroResult, "zero").startsWith("AI ANALYSIS") ||
+    zeroAnalysisLabel(zeroResult, "zero").startsWith("PARTIAL ANALYSIS") ? {
+      realProblem: zeroData.killerOutput.realProblem,
+      statedProblem: zeroData.killerOutput.statedProblem,
+      facts: zeroData.map.facts, assumptions: zeroData.map.assumptions, unknowns: zeroData.map.unknowns,
+      recommended_path: zeroData.recommendedPath || "No recommendation established.",
+      solution_paths: zeroData.solutionPaths, next_actions: zeroData.nextActions,
+    } : null;
+  const warRoomData = runAIWarRoomPanel(inputText, resultFor("warroom"));
+  const colliderData = collidePossibilities(itemA, itemB, resultFor("collider"));
+  const missingData = getWhatAmIMissing(inputText, resultFor("missing"));
+  const timeMachineData = getProblemTimeMachine(inputText, resultFor("timemachine"));
+  const dontSolveData = getDontSolveItYetEngine(inputText, resultFor("dontsolve"));
+  const branchesData = getOmniverseBranches("Option A", "Option B", resultFor("branches"));
+  const finalBossData = runFinalBossAudit(inputText, resultFor("finalboss"));
+  const synthesisData = getImpossibleSynthesis(inputText.split(/[,;\n]/).map(x => x.trim()).filter(Boolean).slice(0,4), resultFor("synthesis"));
+  const verdictData = getOmniverseVerdict(inputText, resultFor("verdict"));
 
   const handleEnterOmniverse = async () => {
-    if (!inputText.trim() || isProcessing) return;
+    const mode = activeTab, payload = payloadFor(mode);
+    if (!payload || requestInFlight.current) return;
+    const signature = JSON.stringify(payload);
+    requestInFlight.current = true;
     setIsProcessing(true);
     try {
-      const res = await runLiveOmniverseZero(inputText, {
-        source: "OmniverseZero",
-        app: "zero",
-      });
-      if (res) {
-        setAiColliderResult(res);
-      }
-    } catch (err) {
-      console.warn("Live Omniverse Zero AI call failed:", err);
+      const data = await runLiveOmniverseZero(payload.problem, {
+        source: "OmniverseZero", app: "zero",
+      }, mode, payload.items);
+      setModeResults(previous => ({ ...previous, [mode]: { signature, data } }));
+    } catch {
+      setModeResults(previous => ({...previous,[mode]:{signature,data:{mode,analysisStatus:"unavailable"}}}));
     } finally {
+      requestInFlight.current = false;
       setIsProcessing(false);
-      setActiveTab("zero");
     }
   };
-
 
   return (
     <div
@@ -111,7 +130,7 @@ export default function OmniverseZero() {
         {/* Action Button */}
         <button
           onClick={handleEnterOmniverse}
-          disabled={isProcessing}
+          disabled={isProcessing || !payloadFor(activeTab)}
           style={{
             padding: "10px 22px",
             borderRadius: 12,
@@ -195,6 +214,9 @@ export default function OmniverseZero() {
           <div style={{ fontSize: 11, fontFamily: "'JetBrains Mono', monospace", color: "#00F0FF", marginBottom: 6 }}>
             HERO INPUT: PASTE MESSY SITUATION / PROBLEM / IDEA / DECISION / CODE / SCREENSHOT TEXT
           </div>
+          <div role="status" data-testid="zero-analysis-status" style={{ fontSize: 10, color: "#F59E0B", fontFamily: "monospace", marginBottom: 6 }}>
+            {analysisLabel} · selected specialist: {activeTab}
+          </div>
           <textarea
             data-testid="zero-input"
             rows={3}
@@ -244,7 +266,7 @@ export default function OmniverseZero() {
                   </div>
                   {aiColliderResult && (
                     <span style={{ fontSize: 10, color: "#39FF14", background: "rgba(57,255,20,0.12)", border: "1px solid rgba(57,255,20,0.3)", padding: "2px 8px", borderRadius: 6, fontFamily: "monospace" }}>
-                      AI COLLIDER VERIFIED
+                      AI RESPONSE · NOT VERIFIED
                     </span>
                   )}
                 </div>
@@ -263,7 +285,7 @@ export default function OmniverseZero() {
                 {/* FACTS */}
                 <div className="glass-card" style={{ padding: 16, borderTop: "3px solid #39FF14" }}>
                   <div style={{ fontSize: 12, fontWeight: 800, color: "#39FF14", marginBottom: 8 }}>
-                    <i className="fa-solid fa-circle-check mr-1.5" /> VERIFIED FACTS
+                    <i className="fa-solid fa-circle-check mr-1.5" /> REPORTED FACTS
                   </div>
                   {(aiColliderResult?.facts || zeroData.map.facts).map((f, i) => (
                     <div key={i} style={{ fontSize: 12, color: "rgba(255,255,255,0.8)", marginBottom: 6, lineHeight: 1.4 }}>
@@ -311,7 +333,7 @@ export default function OmniverseZero() {
                       <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
                         {aiColliderResult.solution_paths.map((p, idx) => (
                           <div key={idx} style={{ padding: "6px 10px", borderRadius: 6, background: "rgba(255,255,255,0.04)", fontSize: 11 }}>
-                            <strong>{p.title}</strong> (Score: {p.score}): {p.rationale}
+                            <strong>{p.title}</strong>: {p.rationale}
                           </div>
                         ))}
                       </div>
@@ -408,7 +430,7 @@ export default function OmniverseZero() {
 
               {/* Connections */}
               <div className="glass-panel" style={{ padding: 20, borderColor: "rgba(168,85,247,0.3)" }}>
-                <div style={{ fontSize: 11, fontFamily: "monospace", color: "#A855F7" }}>⚡ UNEXPECTED COLLISION DETECTED</div>
+                <div style={{ fontSize: 11, fontFamily: "monospace", color: "#A855F7" }}>⚡ POSSIBILITY COLLISION</div>
                 <h4 style={{ fontSize: 15, fontWeight: 700, margin: "6px 0" }}>{colliderData.topConnection.title}</h4>
                 <p style={{ fontSize: 13, color: "rgba(255,255,255,0.8)", lineHeight: 1.5 }}>
                   {colliderData.topConnection.desc}

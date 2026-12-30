@@ -1,230 +1,117 @@
-/* ── Omniverse Zero & Moat Systems Engine ───────────────────────────────── */
+/* Omniverse Zero: specialist modes and truthful, scenario-bound fallbacks. */
+const text = (value, max = 800) => typeof value === "string" ? value.trim().slice(0, max) : "";
+const excerpt = value => text(value, 180) || "No scenario provided";
+const list = value => Array.isArray(value) ? value.map(x => text(x)).filter(Boolean).slice(0, 12) : [];
+const rows = (value, fields, max = 8) => Array.isArray(value) ? value.filter(x => x && typeof x === "object")
+  .map(x => Object.fromEntries(fields.map(k => [k, text(x[k])]))).filter(x => fields.every(k => x[k])).slice(0, max) : [];
+export const ZERO_MODES = ["zero", "warroom", "collider", "missing", "timemachine", "dontsolve", "branches", "finalboss", "synthesis", "verdict"];
 
-/**
- * 1. 🥇 OMNIVERSE ZERO — Core Moat Processor
- * Creates living intelligence map and detects underlying problem vs stated problem
- */
-export function processOmniverseZero(input = "") {
-  const text = input.trim();
-  const wordCount = text ? text.split(/\s+/).length : 0;
+export function zeroModeInput(mode, input, itemA = "", itemB = "") {
+  const a = text(itemA, 1000), b = text(itemB, 1000), problem = text(input, 5000);
+  if (mode === "collider") return a && b ? { problem: problem || "Compare the two supplied concepts", items:[a,b] } : null;
+  return problem ? { problem, items: [] } : null;
+}
 
-  const facts = [];
-  const assumptions = [];
-  const unknowns = [];
-
-  if (wordCount === 0) {
-    facts.push("No text provided; initializing cold start workspace.");
-    assumptions.push("Assuming standard software OS & AI product context.");
-    unknowns.push("User's immediate goal or active bottleneck.");
-  } else {
-    facts.push(`Input text indexed (${wordCount} words provided).`);
-    if (text.toLowerCase().includes("build") || text.toLowerCase().includes("app") || text.toLowerCase().includes("code")) {
-      facts.push("Technical / Product implementation context detected.");
-      assumptions.push("Assuming user wants high user adoption & retention.");
-      unknowns.push("Target audience willingness-to-pay and friction points.");
-    } else if (text.toLowerCase().includes("decision") || text.toLowerCase().includes("quit") || text.toLowerCase().includes("choose")) {
-      facts.push("Strategic decision or trade-off context detected.");
-      assumptions.push("Assuming user wants to minimize regret and long-term risk.");
-      unknowns.push("Second-order consequences over a 6-month horizon.");
-    } else {
-      facts.push("General problem / opportunity description.");
-      assumptions.push("Assuming high urgency for actionable resolution.");
-      unknowns.push("Root cause vs surface-level symptoms.");
-    }
-  }
-
-  // Derive stated vs real underlying problem
-  const statedProblem = text ? text.slice(0, 60) + (text.length > 60 ? "..." : "") : "General productivity query";
-  const realProblem = wordCount > 0
-    ? `You came here asking about "${statedProblem}". The actual problem is ensuring your core value proposition is immediately obvious to first-time users before adding secondary features.`
-    : 'You came here asking how to get started. The actual problem is identifying your single highest-leverage priority before spending energy on multiple parallel ideas.';
-
-  return {
-    input,
-    wordCount,
+function usable(data, mode) {
+  if (!data || typeof data !== "object" || data.analysisStatus === "unavailable" || data.mode && data.mode !== mode) return null;
+  if (mode !== "zero" && data.mode !== mode) return null;
+  // Old server's generic fallback is known, not evidence of real analysis.
+  if (data.recommended_path === "Focus 100% on the single highest-impact workflow and freeze secondary expansion until validation.") return null;
+  return data;
+}
+export function zeroAnalysisLabel(data, mode) {
+  if (!data) return "NOT ANALYSED · PRESS ENTER OMNIVERSE";
+  const d = usable(data, mode);
+  if (!d) return "ANALYSIS UNAVAILABLE · GUIDED QUESTIONS ONLY";
+  return d.analysisStatus === "provider" ? "AI ANALYSIS · NOT INDEPENDENTLY VERIFIED" : "PARTIAL ANALYSIS · UNVERIFIED RESPONSE";
+}
+export function processOmniverseZero(input = "", data = null) {
+  const s = text(input,5000), d = usable(data,"zero");
+  return {input:s,wordCount:s ? s.split(/\s+/).length : 0,
     map: {
-      facts,
-      assumptions,
-      unknowns,
-      options: ["Lock active scope immediately", "Run a 48-hour prototype test", "Eliminate non-essential requirements"],
-      risks: ["Over-expanding feature set before shipping", "Underestimating user onboarding friction"],
-      opportunities: ["Build a signature feature that gives users a reason to choose OmniverseOS over general chatbots"],
+      facts: list(d?.facts).length ? list(d.facts) : [`User statement: ${excerpt(s)}`],
+      assumptions: list(d?.assumptions).length ? list(d.assumptions) : ["No assumptions have been validated. Which are essential?"],
+      unknowns: list(d?.unknowns).length ? list(d.unknowns) : ["What missing evidence would change the conclusion?"],
+      options: list(d?.next_actions), risks:list(d?.failure_modes), opportunities:list(d?.tradeoffs),
     },
     killerOutput: {
-      statedProblem,
-      realProblem,
+      statedProblem:text(d?.statedProblem) || excerpt(s),
+      realProblem:text(d?.realProblem) || "No analysed root cause is available. Submit the specific scenario before drawing a conclusion.",
     },
+    recommendedPath:text(d?.recommended_path),
+    solutionPaths:rows(d?.solution_paths,["title","rationale"]),
+    nextActions:list(d?.next_actions),
   };
 }
-
-/**
- * 2. 🥈 AI WAR ROOM PANEL
- * Panel of 5 agent roles debating a situation to compute THE THING EVERYONE MISSED
- */
-export function runAIWarRoomPanel(input = "") {
-  const text = input || "OmniverseOS product launch strategy";
-
-  const panel = [
-    { role: "The Builder", color: "#39FF14", icon: "fa-hammer", statement: `We should focus 100% on implementing and polishing active components.` },
-    { role: "The Destroyer", color: "#FF003C", icon: "fa-skull", statement: `Your plan assumes users will take time to learn a complex layout. If onboarding takes > 30s, drop-off hits 80%.` },
-    { role: "The Strategist", color: "#00F0FF", icon: "fa-chess", statement: `Position OmniverseOS around one signature moat feature that ChatGPT cannot replicate.` },
-    { role: "The Unknown Hunter", color: "#A855F7", icon: "fa-eye", statement: `Neither of you has verified what specific decision forces a user to open OmniverseOS over default AI tools.` },
-    { role: "The Opportunity Hunter", color: "#F59E0B", icon: "fa-lightbulb", statement: `The real opportunity isn't replacing chatbots; it's providing deep personal metacognition & decision intelligence.` },
-  ];
-
-  const debate = [
-    { agent: "The Builder", text: `Let's build all 10 out-of-the-world features immediately.` },
-    { agent: "The Destroyer", text: `Adding 10 features at once increases UI density and cognitive overload.` },
-    { agent: "The Unknown Hunter", text: `What is the single hero feature that creates instant viral word-of-mouth?` },
-    { agent: "The Opportunity Hunter", text: `Omniverse Zero — dropping anything in to discover what you're missing.` },
-  ];
-
-  const thingEveryoneMissed = `Users don't open OmniverseOS to chat; they open it when they have a problem or decision too complex for standard chatbots. Providing "Omniverse Zero" gives them an immediate reason to open OmniverseOS first.`;
-
-  return { panel, debate, thingEveryoneMissed };
+const ROLES = [
+ ["The Builder","#39FF14","fa-hammer","What action is feasible with the supplied constraints?"],
+ ["The Destroyer","#FF003C","fa-skull","What could invalidate the proposed plan?"],
+ ["The Strategist","#00F0FF","fa-chess","Which option best serves the stated goal?"],
+ ["The Unknown Hunter","#A855F7","fa-eye","What evidence is missing?"],
+ ["The Opportunity Hunter","#F59E0B","fa-lightbulb","Which test might reveal a better option?"],
+];
+export function runAIWarRoomPanel(input = "", data = null) {
+  const d = usable(data,"warroom"), r = rows(d?.panel,["role","statement"]);
+  return {panel:ROLES.map(([role,color,icon,question])=>({role,color,icon,statement:r.find(row=>row.role===role)?.statement || question})),
+    debate:rows(d?.debate,["agent","text"]),
+    thingEveryoneMissed:text(d?.thingEveryoneMissed) || `No specialist finding yet for “${excerpt(input)}”. Submit this mode to analyse it.`};
 }
-
-/**
- * 3. 🥉 THE POSSIBILITY COLLIDER
- * Performs forced deep synthesis between 2 unrelated inputs
- */
-export function collidePossibilities(itemA = "Voice AI", itemB = "Personal Memory") {
-  const connections = [
-    { title: "Voice-Activated Memory Retrieval", desc: "Instantly recall past decisions by speaking aloud without opening search bars." },
-    { title: "Subconscious Thought Catching", desc: "Detect cognitive fatigue or enthusiasm changes in voice tone during note taking." },
-    { title: "Temporal Voice Twin", desc: "Converse with a past version of your voice recorded during earlier project sprints." },
-    { title: "Non-Obvious Top Connection", desc: "Combining Voice AI + Personal Memory creates an automated decision journal that transcribes & indexes your verbal brainstorming seamlessly.", rating: "High Potential" },
-  ];
-
-  return {
-    itemA,
-    itemB,
-    connections,
-    topConnection: connections[3],
-  };
+export function collidePossibilities(itemA = "", itemB = "", data = null) {
+  const d=usable(data,"collider"), connections=rows(d?.connections,["title","desc"]);
+  const top=d?.topConnection;
+  return {itemA,itemB,connections,topConnection:{title:text(top?.title)||"No connection established",
+    desc:text(top?.desc)||`Submit both concepts, “${excerpt(itemA)}” and “${excerpt(itemB)}”, to investigate a plausible, testable relationship.`,
+    rating:"Not quantified"}};
 }
-
-/**
- * 4. 4️⃣ THE "WHAT THE HELL AM I MISSING?" BUTTON
- * Hunts for blind spots, second-order effects, and missing assumptions
- */
-export function getWhatAmIMissing(input = "") {
-  return {
-    blindSpots: [
-      { title: "The Solution-First Trap", desc: "You are assuming the problem requires a brand new application rather than a streamlined workflow." },
-      { title: "Onboarding Friction", desc: "First-time users need a single prominent input box before exploring the full operating system." },
-      { title: "Second-Order Risk", desc: "Building secondary features before verifying core user retention dilutes team energy." },
-    ],
-    theMissedQuestion: "Are you building what you want to code, or what users deliberately search for?",
-  };
+export function getWhatAmIMissing(input = "", data = null) {
+  const d=usable(data,"missing"), blindSpots=rows(d?.blindSpots,["title","desc"]);
+  return {blindSpots:blindSpots.length?blindSpots:[{title:"Evidence to establish",desc:"Which assumption, counterexample or unintended consequence needs verification?"}],
+    theMissedQuestion:text(d?.theMissedQuestion)||`What fact would change your decision about “${excerpt(input)}”?`};
 }
-
-/**
- * 5. 5️⃣ THE PROBLEM TIME MACHINE
- * Reconstructs problem timeline to locate origin and escape point
- */
-export function getProblemTimeMachine(input = "") {
-  return {
-    timeline: [
-      { phase: "First Wrong Assumption", detail: "Assuming users want another generic AI chat window.", impact: "High" },
-      { phase: "Decision That Locked You In", detail: "Adding 28 parallel apps before establishing a signature landing experience.", impact: "Medium" },
-      { phase: "Cheapest Escape Point", detail: "Creating Omniverse Zero as the primary hero entry point.", impact: "Optimal" },
-      { phase: "Best Alternative Path", detail: "Unifying memory, multi-agent debate, and causal synthesis into one single-input landing flow.", impact: "Recommended" },
-    ],
-  };
+export function getProblemTimeMachine(input = "", data = null) {
+  const d=usable(data,"timemachine"), timeline=rows(d?.timeline,["phase","detail","impact"]);
+  return {timeline:timeline.length?timeline:[{phase:"Timeline not reconstructed",detail:`For “${excerpt(input)}”, provide dated events or decisions before inferring causes.`,impact:"Unassessed"}]};
 }
-
-/**
- * 6. 6️⃣ THE "DON'T SOLVE IT YET" ENGINE
- * Prevents premature answering and computes Known %, Assumptions %, Unknowns %
- */
-export function getDontSolveItYetEngine(input = "") {
-  return {
-    knownPercent: 80,
-    assumptionsPercent: 60,
-    unknownsPercent: 30,
-    warning: "DON'T SOLVE THIS YET. You are jumping to solutions before validating your core assumption.",
-    questionThatChangesEverything: "What single capability would make you choose OmniverseOS over every other AI tool today?",
-  };
+export function getDontSolveItYetEngine(input = "", data = null) {
+  const d=usable(data,"dontsolve");
+  const counts=[list(d?.known).length,list(d?.assumptions).length,list(d?.unknowns).length],total=counts.reduce((a,b)=>a+b,0);
+  // Percentage shares are counts of supplied classified items, not confidence
+  // or a measurement of all possible information. No items means unknown.
+  const raw=total?counts.map(n=>n*100/total):[];
+  const proportions=total?raw.map(Math.floor):[null,null,null];
+  if(total){
+    const order=[0,1,2].sort((a,b)=>(raw[b]-proportions[b])-(raw[a]-proportions[a]));
+    const remainder=100-proportions.reduce((a,b)=>a+b,0);
+    for(let i=0;i<remainder;i++) proportions[order[i]]++;
+  }
+  const unknown=proportions[2];
+  return {knownPercent:proportions[0],assumptionsPercent:proportions[1],unknownsPercent:unknown,
+    warning:text(d?.warning)||"DON'T SOLVE THIS YET: information completeness has not been assessed.",
+    questionThatChangesEverything:text(d?.questionThatChangesEverything)||`What is the most decision-relevant unknown in “${excerpt(input)}”?`};
 }
-
-/**
- * 7. 7️⃣ OMNIVERSE BRANCHES
- * Interactive decision tree given Path A vs Path B
- */
-export function getOmniverseBranches(pathA = "Option A: Focus 100% on Launch", pathB = "Option B: Expand Feature Set") {
-  return {
-    pathA: {
-      name: pathA,
-      bestCase: "Public Beta launches Sept 1 with high retention and 100% test coverage.",
-      worstCase: "Minor feature gaps reported by power users.",
-    },
-    pathB: {
-      name: pathB,
-      bestCase: "Product becomes an all-in-one powerhouse app suite.",
-      worstCase: "Launch slips to October due to scope creep and unexpected edge cases.",
-    },
-    recommendation: "Execute Path A for 14 days to lock core release, then merge top Path B ideas into post-launch updates.",
-  };
+export function getOmniverseBranches(pathA="Option A",pathB="Option B",data=null) {
+  const d=usable(data,"branches");
+  const path=(row,name)=>({name:text(row?.name,120)||text(name,120),bestCase:text(row?.bestCase)||"Not assessed",worstCase:text(row?.worstCase)||"Not assessed"});
+  return {pathA:path(d?.pathA,pathA),pathB:path(d?.pathB,pathB),recommendation:text(d?.recommendation)||"No winner established. Describe the two choices in the hero input and submit this mode."};
 }
-
-/**
- * 8. 8️⃣ THE OMNIVERSE FINAL BOSS
- * Multi-agent audit ranking the single highest-leverage discovery (THE WINNER)
- */
-export function runFinalBossAudit(projectInput = "") {
-  return {
-    audits: [
-      { agent: "Flaw Hunter", finding: "No single prominent hero input on first landing." },
-      { agent: "Opportunity Hunter", finding: "Omniverse Zero solves the 'what am I missing' problem instantly." },
-      { agent: "Leverage Hunter", finding: "A 1-click 'Enter Omniverse' experience creates immediate word-of-mouth." },
-    ],
-    theWinner: {
-      title: "🏆 THE WINNER: Launch Omniverse Zero as the Hero Entry Point",
-      description: "Allowing users to drop any messy text or problem into a single hero box creates an immediate 'Holy-Fuck' moment.",
-    },
-  };
+export function runFinalBossAudit(input="",data=null){
+  const d=usable(data,"finalboss");
+  return {audits:rows(d?.audits,["agent","finding"]),theWinner:{title:text(d?.theWinner?.title)||"No winning finding established",description:text(d?.theWinner?.description)||`The audit for “${excerpt(input)}” has not been performed.`}};
 }
-
-/**
- * 9. 9️⃣ THE IMPOSSIBLE SYNTHESIS
- * Combines 4 inputs into a novel Idea Genome
- */
-export function getImpossibleSynthesis(items = ["Memory", "Multi-Agent Debate", "Causal Graph", "Zero Input Box"]) {
-  return {
-    items,
-    ideaGenome: "Omniverse Zero ∞ — A single hero input that ingests any messy problem, spins up a 5-agent debate, traces causal connections, and delivers the exact problem you were missing.",
-  };
+export function getImpossibleSynthesis(items=[],data=null){
+  const d=usable(data,"synthesis");
+  return {items:list(d?.items).length?list(d.items):list(items),ideaGenome:text(d?.ideaGenome)||"No synthesis established. Provide the concepts to combine in the hero input, then submit."};
 }
-
-/**
- * 10. 🔟 THE OMNIVERSE VERDICT
- * Generates The Bet, Why, What Could Destroy This, and Next 24 Hours
- */
-export function getOmniverseVerdict(input = "") {
-  return {
-    theBet: "Bet 100% on Omniverse Zero as the signature reason to open OmniverseOS.",
-    why: "Evidence shows users open specialized tools when their problem is too complex for standard chatbots.",
-    whatCouldDestroyThis: "Hiding Omniverse Zero inside a sub-menu instead of displaying it prominently.",
-    falsificationCondition: "If first-time users do not engage with the single hero input box within 10 seconds of opening.",
-    next24Hours: "Register Omniverse Zero in apps registry, build single-input landing UI, and verify with automated tests.",
-  };
+export function getOmniverseVerdict(input="",data=null){
+  const d=usable(data,"verdict");
+  return {theBet:text(d?.theBet)||`No recommendation established for “${excerpt(input)}”.`,why:text(d?.why)||"Evidence required.",whatCouldDestroyThis:text(d?.whatCouldDestroyThis)||"Unassessed assumptions and risks.",falsificationCondition:text(d?.falsificationCondition)||"Define a measurable criterion first.",next24Hours:text(d?.next24Hours)||"Gather decision-relevant evidence."};
 }
-
-/**
- * Real AI-driven Problem Collision through the backend Omniverse Zero engine
- */
-export async function runLiveOmniverseZero(problem, context = null) {
+export async function runLiveOmniverseZero(problem,context=null,mode="zero",items=[]){
   try {
     const { cognitiveApi } = await import("./api");
-    const result = await cognitiveApi.collideZero({
-      problem,
-      context,
-    });
-    return result;
-  } catch (err) {
-    console.warn("[ZeroEngine] Backend AI collision failed, falling back to local processor:", err);
-    return processOmniverseZero(problem);
+    const result=await cognitiveApi.collideZero({problem,context,mode,items});
+    return usable(result,mode) || {mode,analysisStatus:"unavailable"};
+  } catch {
+    return {mode,analysisStatus:"unavailable"};
   }
 }
-
