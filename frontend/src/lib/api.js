@@ -752,6 +752,19 @@ export const warRoomApi = {
   save: adversaryApi.save, load: adversaryApi.load, rename: adversaryApi.rename, remove: adversaryApi.remove,
 };
 
+// Conditional trajectory analysis, scoped follow-up and private history.
+export const trajectoryApi = {
+  review: (input, scope, signal) => api.post("/ai/trajectory-review", {input},
+    { expectedAuthScope: scope, signal, timeout: 60_000 }).then(r => r.data),
+  followup: (body, scope, signal) => api.post("/ai/trajectory-followup", body,
+    { expectedAuthScope: scope, signal, timeout: 60_000 }).then(r => r.data),
+  list: (scope, signal) => api.get("/ai/sessions", {params:{app_type:"deadreckoning"},
+    expectedAuthScope:scope,signal}).then(r=>r.data),
+  create: (title, scope, signal) => api.post("/ai/sessions",{app_type:"deadreckoning",title},
+    {expectedAuthScope:scope,signal}).then(r=>r.data),
+  save: adversaryApi.save, load: adversaryApi.load, rename: adversaryApi.rename, remove: adversaryApi.remove,
+};
+
 // ── Model Face-Off API ─────────────────────────────────────────────────────
 export const faceOffApi = {
   run: (prompt, scope, signal) =>

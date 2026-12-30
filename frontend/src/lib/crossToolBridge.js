@@ -23,6 +23,7 @@ export function writeCrossToolContext({ from, to, label, context }) {
   const scope = getAuthToken();
   if (!scope || typeof context !== "string" || context.length > 15000) return false;
   pending = { scope, from, to, label, context, ts: Date.now() };
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("omniverse:cross-tool-transfer"));
   return true;
 }
 

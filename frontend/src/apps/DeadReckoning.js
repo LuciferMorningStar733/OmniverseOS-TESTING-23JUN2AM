@@ -1,10 +1,8 @@
 import React, { useState, useRef, useCallback, useEffect } from "react";
-import { streamSSE } from "../lib/api";
-import { useAgentStream } from "../hooks/useAgentStream";
+import { trajectoryApi, getAuthToken } from "../lib/api";
+import { normalizeTrajectory, normalizeTrajectoryFollowup, savedTrajectory, availableSections } from "../lib/trajectoryEvidence";
 import { toast } from "sonner";
-import { useToolSessions } from "../hooks/useToolSessions";
 import ToolHistorySidebar from "../components/ToolHistorySidebar";
-import FollowupThread from "../components/FollowupThread";
 import { readCrossToolContext, clearCrossToolContext } from "../lib/crossToolBridge";
 
 const ACCENT = "#7B2FFF";
@@ -13,15 +11,15 @@ const ACCENT = "#7B2FFF";
 const SECTION_CONFIG = {
   HEADING: {
     color: "#5BB8FF", dimColor: "rgba(91,184,255,0.12)", borderColor: "rgba(91,184,255,0.22)",
-    label: "WHERE YOU'RE HEADING", icon: "fa-compass", description: "Trajectory projection based on current behaviour",
+    label: "WHERE YOU'RE HEADING", icon: "fa-compass", description: "Conditional scenario based on reported behaviour",
   },
   GAP: {
     color: "#F59E0B", dimColor: "rgba(245,158,11,0.10)", borderColor: "rgba(245,158,11,0.22)",
-    label: "THE GAP", icon: "fa-triangle-exclamation", description: "Distance between trajectory and stated destination",
+    label: "THE GAP", icon: "fa-triangle-exclamation", description: "Potential gap between reported habits and stated goal",
   },
   DELTA: {
     color: "#7B2FFF", dimColor: "rgba(123,47,255,0.10)", borderColor: "rgba(123,47,255,0.22)",
-    label: "THE DELTA", icon: "fa-sliders", description: "Specific behavioural levers that alter the trajectory",
+    label: "THE DELTA", icon: "fa-sliders", description: "Small reversible experiments; outcomes are uncertain",
   },
 };
 
@@ -238,113 +236,186 @@ function RenderOutput({ text }) {
   return <>{rendered}</>;
 }
 
+const STATUS_LABELS={unavailable:"No response supplied",timeout:"Provider timed out",failed:"Provider request failed",invalid:"Response format unverified",duplicate:"Duplicate section, not distinct evidence"};
+function VerifiedOutput({sections}){
+ const rows=Object.fromEntries(sections.map(row=>[row.id,row]));
+ const show=(id,label,color)=>rows[id]?.status==="analysis"?
+   <EpistemicLine key={id} label={label} color={color} text={rows[id].text}/>:
+   <p key={id} style={{fontSize:12,color:"#e7b879"}}>{label}: {STATUS_LABELS[rows[id]?.status]||"Unavailable"}</p>;
+ return <div style={{animation:"drFadeUp 0.25s ease"}} data-testid="trajectory-structured">
+   <SectionHeader config={{...SECTION_CONFIG.HEADING,label:"CONDITIONAL TRAJECTORIES",description:"Scenarios if reported behaviour continues, not forecasts"}} isFirst/>
+   {show("reported","AI SUMMARY OF REPORT","#5BB8FF")}
+   {show("assumptions","ASSUMPTIONS","#F59E0B")}
+   {[["year1","1 YEAR"],["year3","3 YEARS"],["year5","5 YEARS"]].map(([id,badge])=>
+     rows[id]?.status==="analysis"?<YearCard key={id} badge={badge} text={rows[id].text} sectionColor={SECTION_CONFIG.HEADING.color}/>:
+     <p key={id} style={{fontSize:12,color:"#e7b879"}}>{badge}: {STATUS_LABELS[rows[id]?.status]||"Unavailable"}</p>)}
+   <SectionHeader config={SECTION_CONFIG.GAP}/>
+   {show("gap","CONDITIONAL GAP","#F59E0B")}
+   <SectionHeader config={SECTION_CONFIG.DELTA}/>
+   {rows.delta?.status==="analysis"?rows.delta.text.split(/\r?\n/).filter(line=>line.trim()).map((line,index)=>
+     <DeltaItem key={index} index={index+1} text={line.replace(/^[-*•]\s+|^\d+[.)]\s+/,"")} sectionColor={SECTION_CONFIG.DELTA.color}/>):
+     show("delta","REVERSIBLE EXPERIMENTS","#7B2FFF")}
+   {show("unknowns","UNCERTAINTY","#FF7090")}
+ </div>;
+}
+
 // ── Main component ─────────────────────────────────────────────────────────
 export default function DeadReckoning() {
-  const [input,       setInput]       = useState("");
-  const [loading,     setLoading]     = useState(false);
-  const [output,      setOutput]      = useState("");
-  const [done,        setDone]        = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [crossImport, setCrossImport] = useState(null); // P11
-  const { stopStream } = useAgentStream("/api/ai/deadreckoning");
-  const mountedRef = useRef(true);
-  const bottomRef  = useRef(null);
-  const sessionRef = useRef(null);
-  const abortRef   = useRef(null);
-
-  const {
-    sessions, activeSessionId, loading: sessionsLoading,
-    createSession, switchSession, renameSession, deleteSession, saveRun, loadRun,
-  } = useToolSessions("deadreckoning");
-
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-
-  // ── Load run when switching sessions ──────────────────────────────────────
-  useEffect(() => {
-    if (!activeSessionId) return;
-    loadRun(activeSessionId).then((msgs) => {
-      if (!mountedRef.current || !msgs.length) return;
-      const userMsg = msgs.find((m) => m.role === "user");
-      const asstMsg = msgs.find((m) => m.role === "assistant");
-      if (userMsg) setInput(userMsg.content || "");
-      if (asstMsg) { setOutput(asstMsg.content || ""); setDone(true); }
-      else { setOutput(""); setDone(false); }
-    });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSessionId]);
-
-  // P11: Cross-tool import from War Room
-  useEffect(() => {
-    const imported = readCrossToolContext("deadreckoning");
-    if (imported) setCrossImport(imported);
-  }, []);
-
-  useEffect(() => {
-    if (output) bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [output]);
-
-  const calculate = useCallback(async () => {
-    const trimmed = input.trim();
-    if (!trimmed || loading) return;
-
-    // Create session for this run
-    const shortTitle = trimmed.length > 55 ? trimmed.slice(0, 55) + "…" : trimmed;
-    const sess = await createSession(shortTitle);
-    sessionRef.current = sess?.session_id || null;
-
-    setOutput("");
-    setDone(false);
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    setLoading(true);
-
-    let accumulated = "";
-    try {
-      await streamSSE(
-        "/ai/deadreckoning",
-        { input: trimmed },
-        (chunk) => {
-          if (!mountedRef.current) return;
-          accumulated += chunk;
-          setOutput(prev => prev + chunk);
-        },
-        ctrl.signal,
-      );
-      if (mountedRef.current) {
-        setDone(true);
-        // Save to session
-        if (sessionRef.current) {
-          const ts = new Date().toISOString();
-          saveRun(sessionRef.current, [
-            { role: "user",      content: trimmed,     meta: {}, created_at: ts },
-            { role: "assistant", content: accumulated, meta: {}, created_at: ts },
-          ], trimmed);
-        }
-      }
-    } catch (err) {
-      if (err?.name === "AbortError") return;
-      if (!mountedRef.current) return;
-      toast.error(
-        err?.status === 429
-          ? "Rate limited — try again in a moment."
-          : "Calculation failed — please try again.",
-      );
-    } finally {
-      if (mountedRef.current) setLoading(false);
+  const [input,setInput]=useState("");
+  const [loading,setLoading]=useState(false);
+  const [sections,setSections]=useState([]);
+  const [legacyOutput,setLegacyOutput]=useState("");
+  const [sidebarOpen,setSidebarOpen]=useState(false);
+  const [crossImport,setCrossImport]=useState(null);
+  const [sessions,setSessions]=useState([]);
+  const [activeSessionId,setActiveSessionId]=useState(null);
+  const [sessionsLoading,setSessionsLoading]=useState(false);
+  const [historyError,setHistoryError]=useState("");
+  const [notice,setNotice]=useState("");
+  const [saveStatus,setSaveStatus]=useState("");
+  const [question,setQuestion]=useState("");
+  const [thread,setThread]=useState([]);
+  const [following,setFollowing]=useState(false);
+  const mounted=useRef(false),scopeRef=useRef(getAuthToken()),active=useRef(null),bottomRef=useRef(null);
+  const output=legacyOutput||sections.length>0;
+  const usable=availableSections(sections);
+  const invalidate=()=>{active.current?.abort();active.current=null;};
+  const clearResult=()=>{
+    setSections([]);setLegacyOutput("");setActiveSessionId(null);setNotice("");setSaveStatus("");
+    setThread([]);setQuestion("");setFollowing(false);
+  };
+  const reset=()=>{invalidate();clearResult();setLoading(false);setInput("");};
+  const begin=()=>{
+    const scope=scopeRef.current;
+    if(active.current||!mounted.current||!scope||scope!==getAuthToken())return null;
+    const ctrl=new AbortController();active.current=ctrl;
+    return {scope,ctrl,current:()=>mounted.current&&active.current===ctrl&&!ctrl.signal.aborted&&scope===scopeRef.current&&scope===getAuthToken()};
+  };
+  const refreshHistory=useCallback(async(scope,signal)=>{
+    const valid=()=>mounted.current&&scope===scopeRef.current&&scope===getAuthToken()&&!signal?.aborted;
+    if(!scope||!valid())return;
+    setSessionsLoading(true);setHistoryError("");
+    try{
+      const rows=await trajectoryApi.list(scope,signal);
+      if(!Array.isArray(rows))throw Error("History unavailable");
+      if(valid())setSessions(rows.filter(r=>r?.app_type==="deadreckoning"&&typeof r.session_id==="string"));
+    }catch{if(valid()){setSessions([]);setHistoryError("History unavailable; not confirmed empty.");}}
+    finally{if(valid())setSessionsLoading(false);}
+  },[]);
+  useEffect(()=>{
+    mounted.current=true;
+    let listCtrl=new AbortController();
+    refreshHistory(scopeRef.current,listCtrl.signal);
+    setCrossImport(readCrossToolContext("deadreckoning"));
+    const auth=()=>{
+      const scope=getAuthToken();if(scope===scopeRef.current)return;
+      listCtrl.abort();invalidate();scopeRef.current=scope;
+      clearResult();setInput("");setLoading(false);setSessions([]);setSessionsLoading(false);setHistoryError("");setSidebarOpen(false);setCrossImport(null);
+      listCtrl=new AbortController();refreshHistory(scope,listCtrl.signal);
+    };
+    const transfer=()=>{if(scopeRef.current===getAuthToken())setCrossImport(readCrossToolContext("deadreckoning"));};
+    window.addEventListener("omniverse:auth-changed",auth);
+    window.addEventListener("storage",auth);
+    window.addEventListener("omniverse:cross-tool-transfer",transfer);
+    return()=>{mounted.current=false;invalidate();listCtrl.abort();window.removeEventListener("omniverse:auth-changed",auth);window.removeEventListener("storage",auth);window.removeEventListener("omniverse:cross-tool-transfer",transfer);};
+  },[refreshHistory]);
+  useEffect(()=>{
+    if(output&&bottomRef.current?.scrollIntoView){
+      const reduce=window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      bottomRef.current.scrollIntoView({behavior:reduce?"auto":"smooth",block:"nearest"});
     }
-  }, [input, loading, createSession, saveRun]);
+  },[output]);
 
-  const reset = useCallback(() => {
-    abortRef.current?.abort();
-    setInput("");
-    setOutput("");
-    setDone(false);
-    setLoading(false);
-    sessionRef.current = null;
-  }, []);
+  async function switchSession(id){
+    if(!sessions.some(s=>s.session_id===id))return;
+    invalidate();clearResult();setInput("");setActiveSessionId(id);setLoading(true);
+    const op=begin();if(!op){setLoading(false);return;}
+    try{
+      const saved=savedTrajectory(await trajectoryApi.load(id,op.scope,op.ctrl.signal));
+      if(!op.current())return;
+      if(!saved){setNotice("No saved analysis verified for this run.");return;}
+      setInput(saved.input);setSections(saved.sections);setLegacyOutput(saved.legacy);
+      setNotice(saved.verified?"Saved conditional AI analysis; not independently verified.":"Legacy output; response format unverified. Start a new review for follow-up.");
+    }catch{if(op.current())setNotice("Saved analysis could not be verified.");}
+    finally{if(op.current()){active.current=null;setLoading(false);}}
+  }
+  async function renameSession(id,title){
+    const scope=scopeRef.current;
+    if(!scope||scope!==getAuthToken()||!sessions.some(s=>s.session_id===id))return;
+    try{await trajectoryApi.rename(id,title,scope);await refreshHistory(scope);}
+    catch{if(mounted.current&&scope===scopeRef.current)toast.error("Rename not confirmed");}
+  }
+  async function deleteSession(id){
+    const scope=scopeRef.current;
+    if(!scope||scope!==getAuthToken()||!sessions.some(s=>s.session_id===id))return;
+    try{
+      const result=await trajectoryApi.remove(id,scope);
+      if(!mounted.current||scope!==scopeRef.current||scope!==getAuthToken())return;
+      if(result?.ok!==true)throw Error("Deletion not confirmed");
+      if(activeSessionId===id)reset();
+      await refreshHistory(scope);
+    }catch{if(mounted.current&&scope===scopeRef.current)toast.error("Deletion not confirmed");}
+  }
+  function cancel(){
+    invalidate();setLoading(false);setFollowing(false);
+    setNotice("Cancelled locally; a provider request may still finish.");
+    setSaveStatus(s=>s==="Saving analysis…"? "History save unconfirmed; review remains visible.":s);
+  }
+  async function calculate(){
+    const trimmed=input.trim();
+    if(!trimmed||trimmed.length>5000||loading||output)return;
+    const op=begin();if(!op){setNotice("Sign in to start a review.");return;}
+    clearResult();setLoading(true);setCrossImport(null);
+    const {scope,ctrl,current}=op;
+    try{
+      const rows=normalizeTrajectory(await trajectoryApi.review(trimmed,scope,ctrl.signal));
+      if(!current())return;
+      setInput(trimmed);setSections(rows);
+      const n=availableSections(rows).length;
+      setNotice(n===8?"Conditional AI scenarios based on your report, not verified predictions.":n===0?"No section available; no analysis saved.":"Partial review; unreturned sections remain unknown.");
+      if(!n)return;
+      setSaveStatus("Saving analysis…");
+      try{
+        const session=await trajectoryApi.create(trimmed.slice(0,55),scope,ctrl.signal);
+        if(!current())return;
+        if(typeof session?.session_id!=="string"||session.app_type!=="deadreckoning")throw Error("Unverified session");
+        const id=session.session_id;setActiveSessionId(id);
+        const ts=new Date().toISOString();
+        const receipt=await trajectoryApi.save(id,[
+          {role:"user",content:trimmed,meta:{},created_at:ts},
+          {role:"assistant",content:JSON.stringify({schema:1,sections:rows}),meta:{schema:1},created_at:ts}
+        ],scope,ctrl.signal);
+        if(!current())return;
+        if(receipt?.saved!==2)throw Error("Receipt missing");
+        const saved=savedTrajectory(await trajectoryApi.load(id,scope,ctrl.signal));
+        if(!current())return;
+        if(!saved?.verified||saved.input!==trimmed||JSON.stringify(saved.sections)!==JSON.stringify(rows))throw Error("Readback mismatch");
+        setSaveStatus("History saved and read back.");await refreshHistory(scope,ctrl.signal);
+      }catch{if(current())setSaveStatus("History save unconfirmed; review remains visible.");}
+    }catch{if(current())setNotice("Analysis unavailable or response format not verified.");}
+    finally{if(current()){active.current=null;setLoading(false);}}
+  }
+  function loadTransfer(){
+    const item=readCrossToolContext("deadreckoning");
+    if(!item||item.context!==crossImport?.context||item.context.length>5000){setCrossImport(null);setNotice("Transferred context expired or is unavailable.");return;}
+    setInput(item.context);clearCrossToolContext();setCrossImport(null);
+    setNotice("Review the transferred AI assumptions before requesting a scenario.");
+  }
+  async function followup(){
+    const q=question.trim();
+    if(!usable.length||!q||q.length>2000||following||loading)return;
+    const op=begin();if(!op)return;setFollowing(true);
+    try{
+      const result=normalizeTrajectoryFollowup(await trajectoryApi.followup({input,question:q,sections:usable,previous:thread.slice(-2)},op.scope,op.ctrl.signal));
+      if(!op.current())return;
+      if(result.status==="analysis"){setThread(t=>[...t,{question:q,answer:result.text}]);setQuestion("");}
+      else setNotice("Follow-up unavailable; original analysis remains visible.");
+    }catch{if(op.current())setNotice("Follow-up response not verified.");}
+    finally{if(op.current()){active.current=null;setFollowing(false);}}
+  }
 
   return (
-    <div style={{ height: "100%", display: "flex", flexDirection: "row", overflow: "hidden" }}>
+    <div data-testid="deadreckoning-app" style={{ height: "100%", display: "flex", flexDirection: "row", overflow: "hidden" }}>
       {/* ── History sidebar ─────────────────────────────────────────────── */}
       {sidebarOpen && (
         <ToolHistorySidebar
@@ -403,7 +474,7 @@ export default function DeadReckoning() {
               fontFamily: "'JetBrains Mono', monospace", fontSize: 10,
               color: "rgba(255,255,255,0.3)", letterSpacing: "0.08em",
             }}>
-              No motivation. No judgment. Just physics. Behaviour compounds.
+              Conditional scenarios. Stated habits, assumptions and unknowns.
             </div>
           </div>
         </div>
@@ -420,11 +491,7 @@ export default function DeadReckoning() {
               Context from <strong style={{ color: ACCENT }}>War Room</strong>: {crossImport.label}
             </span>
             <button
-              onClick={() => {
-                setInput(crossImport.context);
-                clearCrossToolContext();
-                setCrossImport(null);
-              }}
+              onClick={loadTransfer}
               style={{
                 padding: "4px 12px", borderRadius: 6, cursor: "pointer",
                 background: `${ACCENT}18`, border: `1px solid ${ACCENT}30`,
@@ -454,14 +521,15 @@ export default function DeadReckoning() {
               <i className="fa-solid fa-circle-info" style={{ marginRight: 6, color: `${ACCENT}aa` }} />
               Be honest about what you <em>actually</em> do — not what you intend to do.
               Include: your current habits, the decisions you keep making, things you keep avoiding, and what you say you want.
-              The analysis is only as accurate as the input.
+              This sends your text to the configured AI provider for conditional, unverified analysis. Avoid sensitive personal information.
             </div>
 
             <textarea
               className="dr-textarea"
+              aria-label="Self-assessment" maxLength={5000}
               value={input}
               onChange={e => setInput(e.target.value)}
-              placeholder={`Example:\n"I want to start a company but I spend 3 hours a day on social media. I save about $200/month. I keep saying I'll quit my job 'when the time is right' but haven't started building anything. I want financial freedom and to be my own boss."`}
+              placeholder={`Example:\n"I want to read a novel in Spanish. I practise vocabulary twice a week, but rarely read a full paragraph. My goal is to read for twenty minutes without a dictionary."`}
               rows={8}
               style={{
                 width: "100%", background: `${ACCENT}05`,
@@ -478,7 +546,7 @@ export default function DeadReckoning() {
             <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 10 }}>
               <button
                 onClick={calculate}
-                disabled={!input.trim()}
+                disabled={!input.trim()||input.trim().length>5000}
                 style={{
                   padding: "11px 28px", borderRadius: 10,
                   cursor: input.trim() ? "pointer" : "not-allowed",
@@ -492,15 +560,19 @@ export default function DeadReckoning() {
                 }}
               >
                 <i className="fa-solid fa-compass-drafting" style={{ marginRight: 8 }} />
-                Calculate Trajectory
+                Review Trajectory
               </button>
             </div>
           </div>
         )}
 
+        {sidebarOpen&&historyError&&<p style={{color:"#e7b879",fontSize:12}}>{historyError}</p>}
+        {notice&&<div role="status" style={{fontSize:12,color:"#e7b879"}}>{notice}</div>}
+        {saveStatus&&<div style={{fontSize:11,color:"#9ca3af"}}>{saveStatus}</div>}
+        {sections.length>0&&<div data-testid="trajectory-count" style={{fontSize:11,color:ACCENT,fontFamily:"monospace"}}>{usable.length}/8 sections returned · {8-usable.length} unavailable</div>}
         {/* ── Loading / streaming output ────────────────────────────────────── */}
         {(loading || output) && (
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 12, minHeight: 0 }}>
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 12, minHeight: 0, animation: "drFadeUp 0.25s ease" }}>
             {/* Input recap + controls */}
             <div style={{
               display: "flex", alignItems: "center", gap: 10, flexShrink: 0,
@@ -532,7 +604,7 @@ export default function DeadReckoning() {
               )}
               {loading && (
                 <button
-                  onClick={() => { abortRef.current?.abort(); setLoading(false); }}
+                  onClick={cancel}
                   style={{
                     padding: "4px 12px", borderRadius: 6, cursor: "pointer",
                     background: "rgba(255,0,60,0.07)", border: "1px solid rgba(255,0,60,0.25)",
@@ -541,7 +613,7 @@ export default function DeadReckoning() {
                   }}
                 >
                   <i className="fa-solid fa-stop" style={{ marginRight: 4, fontSize: 8 }} />
-                  stop
+                  Cancel review
                 </button>
               )}
             </div>
@@ -565,7 +637,8 @@ export default function DeadReckoning() {
                 </div>
               )}
 
-              {output && <RenderOutput text={output} />}
+              {legacyOutput&&<RenderOutput text={legacyOutput}/> }
+              {sections.length>0&&<VerifiedOutput sections={sections}/>}
 
               {loading && output && (
                 <span style={{
@@ -575,27 +648,14 @@ export default function DeadReckoning() {
                 }} />
               )}
 
-              {done && (
-                <div style={{
-                  marginTop: 28, paddingTop: 14,
-                  borderTop: `1px solid ${ACCENT}15`,
-                  display: "flex", alignItems: "center", gap: 8,
-                  fontFamily: "'JetBrains Mono', monospace", fontSize: 10,
-                  color: `${ACCENT}50`, letterSpacing: "0.12em",
-                }}>
-                  <i className="fa-solid fa-check" style={{ fontSize: 9, color: `${ACCENT}70` }} />
-                  TRAJECTORY LOCKED · {new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                </div>
-              )}
-
-              {/* P9: Multi-turn follow-up thread */}
-              {done && (
-                <FollowupThread
-                  tool="deadreckoning"
-                  context={`Self-assessment:\n${input}\n\nTrajectory projection:\n${output}`}
-                  accentColor={ACCENT}
-                />
-              )}
+              {usable.length>0&&!loading&&<div style={{marginTop:24,borderTop:"1px solid "+ACCENT+"22",paddingTop:14}}>
+                <div style={{fontSize:11,color:"#9ca3af"}}>Follow-up questions · this session only</div>
+                {thread.map((turn,i)=><div key={i} style={{marginTop:12,fontSize:13,whiteSpace:"pre-wrap"}}><strong>{turn.question}</strong><p><InlineText text={turn.answer}/></p></div>)}
+                <textarea aria-label="Trajectory follow-up" maxLength={2000} rows={3} value={question} onChange={e=>setQuestion(e.target.value)}
+                    className="dr-textarea" style={{width:"100%",background:ACCENT+"09",color:"#fff",border:"1px solid "+ACCENT+"33",borderRadius:8,padding:10}}/>
+                {following?<button onClick={cancel} style={{color:"#e7b879"}}>Cancel follow-up</button>:
+                  <button onClick={followup} disabled={!question.trim()||question.length>2000} style={{color:"#fff",background:ACCENT,padding:"6px 12px",borderRadius:7}}>Ask</button>}
+              </div>}
 
               <div ref={bottomRef} />
             </div>
@@ -614,8 +674,8 @@ export default function DeadReckoning() {
               fontFamily: "'JetBrains Mono', monospace", fontSize: 11,
               color: "rgba(255,255,255,0.5)", textAlign: "center", lineHeight: 1.8,
             }}>
-              No motivation. No judgment. Just physics.<br />
-              Behaviour compounds.
+              Conditional scenarios, not predictions.<br />
+              Behaviour and circumstances may change.
             </div>
           </div>
         )}
