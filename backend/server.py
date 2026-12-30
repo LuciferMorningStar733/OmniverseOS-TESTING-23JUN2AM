@@ -2984,11 +2984,13 @@ Rules:
 from routers.agents import router as agents_router
 from routers.system import router as system_router
 from routers.analytics_activity import create_analytics_activity_router
+from routers.workspace_files import create_workspace_files_router
 
 app.include_router(api)
 app.include_router(agents_router, prefix="/api")
 app.include_router(system_router, prefix="/api")
 app.include_router(create_analytics_activity_router(db, get_current_user, rate_limit), prefix="/api")
+app.include_router(create_workspace_files_router(db, get_current_user, rate_limit), prefix="/api")
 
 _cors_env = os.environ.get("CORS_ORIGINS", "").strip()
 if IS_PRODUCTION:
