@@ -72,12 +72,12 @@ export function warRoomToDeadReckoning({ situation, agents }) {
   lines.push("================");
   lines.push(`Situation analysed: ${situation.slice(0, 300)}${situation.length > 300 ? "…" : ""}`);
   lines.push("");
-  lines.push("Key expert perspectives:");
+  lines.push("AI perspectives are unverified; missing responses are not agreement.");
+  lines.push("Available role perspectives (with missing roles explicit):");
   agents.forEach((a) => {
-    if (a.text) {
-      lines.push(`\n${a.name || a.id}:`);
-      lines.push((a.text || "").slice(0, 300) + (a.text?.length > 300 ? "…" : ""));
-    }
+    lines.push(`\n${a.name || a.id}:`);
+    if (a.text) lines.push(a.text.slice(0, 300) + (a.text.length > 300 ? "…" : ""));
+    else lines.push(`Unavailable (${a.status || "unknown"})`);
   });
   return lines.join("\n");
 }

@@ -739,6 +739,19 @@ export const adversaryApi = {
     { expectedAuthScope: scope }).then(r => r.data),
 };
 
+// Scoped review, follow-up and existing private history for War Room.
+export const warRoomApi = {
+  review: (situation, scope, signal) => api.post("/ai/war-room-review", { situation },
+    { expectedAuthScope: scope, signal, timeout: 60_000 }).then(r => r.data),
+  followup: (body, scope, signal) => api.post("/ai/war-room-followup", body,
+    { expectedAuthScope: scope, signal, timeout: 60_000 }).then(r => r.data),
+  list: (scope, signal) => api.get("/ai/sessions", { params: { app_type: "warroom" },
+    expectedAuthScope: scope, signal }).then(r => r.data),
+  create: (title, scope, signal) => api.post("/ai/sessions", { app_type: "warroom", title },
+    { expectedAuthScope: scope, signal }).then(r => r.data),
+  save: adversaryApi.save, load: adversaryApi.load, rename: adversaryApi.rename, remove: adversaryApi.remove,
+};
+
 // ── Model Face-Off API ─────────────────────────────────────────────────────
 export const faceOffApi = {
   run: (prompt, scope, signal) =>
