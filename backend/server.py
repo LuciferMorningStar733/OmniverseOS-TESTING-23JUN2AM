@@ -2940,6 +2940,7 @@ from routers.clipboard_board import create_clipboard_board_router
 from routers.memory_board import create_memory_board_router
 from routers.image_workspace import create_image_workspace_router
 from routers.photo_library import create_photo_library_router
+from routers.watchlist_board import create_watchlist_router
 from routers.analytics_activity import create_analytics_activity_router
 from routers.workspace_files import create_workspace_files_router
 
@@ -2952,6 +2953,7 @@ app.include_router(create_clipboard_board_router(db, get_current_user, rate_limi
 app.include_router(create_memory_board_router(db, get_current_user, rate_limit, now_iso), prefix="/api")
 app.include_router(create_image_workspace_router(db, get_current_user, rate_limit, local_image_engine), prefix="/api")
 app.include_router(create_photo_library_router(db, get_current_user, rate_limit, persistent=not IS_MOCK_DB), prefix="/api")
+app.include_router(create_watchlist_router(db, get_current_user, rate_limit, persistent=not IS_MOCK_DB), prefix="/api")
 app.include_router(create_analytics_activity_router(db, get_current_user, rate_limit), prefix="/api")
 app.include_router(create_workspace_files_router(db, get_current_user, rate_limit), prefix="/api")
 from routers.note_patch import create_note_patch_router

@@ -556,6 +556,10 @@ export const crud = (resource) => ({
   remove: (id) => api.delete(`/${resource}/${id}`).then((r) => r.data),
 });
 
+export const watchlistApi = {
+  list:(scope,signal)=>api.get("/watchlist/board",{expectedAuthScope:scope,signal}).then(r=>r.data),
+  save:(data,scope,signal)=>api.put("/watchlist/board",data,{expectedAuthScope:scope,signal}).then(r=>r.data),
+};
 export const photoLibraryApi = {
   list:(params,scope,signal)=>api.get("/photos/library",{params,expectedAuthScope:scope,signal}).then(r=>r.data),
   upload:(data,scope,signal)=>api.post("/photos/library",data,{expectedAuthScope:scope,signal}).then(r=>r.data),
