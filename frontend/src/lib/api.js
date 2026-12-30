@@ -723,8 +723,8 @@ export const ttsApi = {
 
 // ── Model Face-Off API ─────────────────────────────────────────────────────
 export const faceOffApi = {
-  run: (prompt, system = "") =>
-    api.post("/ai/faceoff", { prompt, system }, { timeout: 60_000 }).then((r) => r.data),
+  run: (prompt, scope, signal) =>
+    api.post("/ai/faceoff", { prompt }, { timeout: 60_000, expectedAuthScope: scope, signal }).then((r) => r.data),
 };
 
 // ── Cortex Persistent Memory API ──────────────────────────────────────────

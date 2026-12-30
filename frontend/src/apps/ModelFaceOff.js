@@ -1,15 +1,22 @@
-import React, { useRef, useState } from "react";
-import { faceOffApi } from "../lib/api";
-import MarkdownRenderer from "../components/MarkdownRenderer";
-import AITelemetryIndicator from "../components/AITelemetryIndicator";
+import React, { useEffect, useRef, useState } from "react";
+import { faceOffApi, getAuthToken } from "../lib/api";
+import {normalizeFaceoff,summarizeFaceoff} from "../lib/faceoffEvidence";
 import { toast } from "sonner";
 
 const PROVIDERS = [
-  { id: "gemini",   label: "Gemini Flash",  model: "gemini-2.5-flash",          color: "#00F0FF", icon: "fa-bolt", fallbackTarget: "Groq LLaMA 3.3 70B" },
-  { id: "deepseek", label: "DeepSeek V3",   model: "deepseek-chat",             color: "#CF9EFF", icon: "fa-water", fallbackTarget: "OpenRouter Qwen 32B" },
-  { id: "groq",     label: "Groq Llama",    model: "llama-3.3-70b-versatile",   color: "#39FF14", icon: "fa-microchip", fallbackTarget: "Cerebras LLaMA 3.1 8B" },
-  { id: "cerebras", label: "Cerebras",      model: "llama-3.3-70b",             color: "#FFA000", icon: "fa-brain", fallbackTarget: "Gemini 2.5 Flash" },
+  { id: "gemini", label: "Gemini", color: "#00F0FF", icon: "fa-bolt" },
+  { id: "deepseek", label: "DeepSeek", color: "#CF9EFF", icon: "fa-water" },
+  { id: "groq", label: "Groq", color: "#39FF14", icon: "fa-microchip" },
+  { id: "cerebras", label: "Cerebras", color: "#FFA000", icon: "fa-brain" },
 ];
+const STATUS_TEXT={
+  not_configured:"No provider configured",
+  cooldown:"Provider temporarily unavailable",
+  timeout:"Request timed out",
+  failed:"Provider request failed",
+  empty:"No usable answer returned",
+  unverified:"No verified comparison response",
+};
 
 const EXAMPLE_PROMPTS = [
   { label: "⚡ Speed test", text: "In one sentence: what is the speed of light?" },
@@ -20,44 +27,20 @@ const EXAMPLE_PROMPTS = [
   { label: "🤯 Trick Q", text: "If you have a 3-gallon jug and a 5-gallon jug, how do you measure exactly 4 gallons?" },
 ];
 
-function jaccard(a, b) {
-  const setA = new Set(a.toLowerCase().split(/\s+/).filter(w => w.length > 4));
-  const setB = new Set(b.toLowerCase().split(/\s+/).filter(w => w.length > 4));
-  const intersection = [...setA].filter(w => setB.has(w)).length;
-  const union = new Set([...setA, ...setB]).size;
-  return union === 0 ? 0 : intersection / union;
-}
-
-function computeAgreement(results) {
-  const valid = results.filter(r => r.text && !r.error);
-  if (valid.length < 2) return {};
-  const pairs = {};
-  for (let i = 0; i < valid.length; i++)
-    for (let j = i + 1; j < valid.length; j++)
-      pairs[`${valid[i].provider}__${valid[j].provider}`] = jaccard(valid[i].text, valid[j].text);
-  const avgScores = {};
-  for (const r of valid) {
-    const scores = Object.entries(pairs).filter(([k]) => k.includes(r.provider)).map(([, v]) => v);
-    avgScores[r.provider] = scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : 0;
-  }
-  return avgScores;
-}
-
-function AgreementBadge({ score }) {
+function OverlapBadge({ score }) {
   if (score == null) return null;
-  const pct = Math.round(score * 100);
-  const [label, color] = pct >= 55 ? ["HIGH CONSENSUS", "#39FF14"] : pct >= 30 ? ["PARTIAL MATCH", "#FFA000"] : ["DIVERGING", "#FF003C"];
   return (
-    <span style={{ fontSize: 9, fontFamily: "monospace", fontWeight: 700, padding: "2px 5px", borderRadius: 4, letterSpacing: 1, background: `${color}18`, border: `1px solid ${color}55`, color }}>
-      {label} {pct}%
+    <span title="Shared vocabulary only, not factual or semantic agreement" style={{fontSize:9,fontFamily:"monospace",fontWeight:700,padding:"2px 5px",borderRadius:4,background:"#00F0FF18",border:"1px solid #00F0FF55",color:"#00F0FF"}}>
+      WORD OVERLAP {Math.round(score*100)}%
     </span>
   );
 }
 
-function ProviderPanel({ info, result, loading, agreement, elapsed, isFastest }) {
+function ProviderPanel({ info, result, loading, overlap, isFastest }) {
   const isEmpty = !result && !loading;
-  const hasError = result?.error;
-  const hasText = result?.text;
+  const hasText = result?.status==="responded"||result?.status==="partial";
+  const hasError = result && !hasText;
+  const elapsed=result?.elapsed_ms;
 
   return (
     <div style={{
@@ -71,36 +54,31 @@ function ProviderPanel({ info, result, loading, agreement, elapsed, isFastest })
       <div style={{ padding: "9px 13px", borderBottom: "1px solid rgba(255,255,255,0.06)", display: "flex", alignItems: "center", gap: 7, background: `${info.color}08`, flexWrap: "wrap", rowGap: 4 }}>
         <i className={`fa-solid ${info.icon}`} style={{ color: info.color, fontSize: 11 }} />
         <span style={{ color: info.color, fontSize: 11, fontFamily: "monospace", fontWeight: 700 }}>{info.label}</span>
-        <span style={{ fontSize: 9, color: "rgba(255,255,255,0.28)", fontFamily: "monospace" }}>{info.model}</span>
+        <span style={{ fontSize: 9, color: "rgba(255,255,255,0.28)", fontFamily: "monospace" }}>{result?.requested_model ? "Requested: "+result.requested_model : "Configured provider"}</span>
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
           {isFastest && hasText && (
             <span style={{ fontSize: 9, fontFamily: "monospace", fontWeight: 700, padding: "2px 5px", borderRadius: 4, letterSpacing: 1, background: "rgba(57,255,20,0.15)", border: "1px solid rgba(57,255,20,0.5)", color: "#39FF14" }}>
-              ⚡ FASTEST
+              ⚡ QUICKEST RESPONSE
             </span>
           )}
           {elapsed != null && hasText && (
             <span style={{ fontSize: 9, fontFamily: "monospace", color: "rgba(255,255,255,0.35)", padding: "2px 5px", borderRadius: 4, background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)" }}>
-              {(elapsed / 1000).toFixed(1)}s
+              {(elapsed / 1000).toFixed(2)}s
             </span>
           )}
-          {agreement != null && hasText && <AgreementBadge score={agreement} />}
+          {overlap != null && hasText && <OverlapBadge score={overlap} />}
           {loading && <span style={{ display: "flex", alignItems: "center", gap: 4, color: info.color, fontSize: 9, fontFamily: "monospace" }}><span className="animate-pulse">●</span> THINKING</span>}
-          {hasError && <span style={{ color: "#FF003C", fontSize: 9, fontFamily: "monospace" }}>✗ FAILED</span>}
+          {hasError && <span style={{color:"#FF003C",fontSize:9,fontFamily:"monospace"}}>UNAVAILABLE</span>}
+          {result?.status==="partial" && <span style={{color:"#FFA000",fontSize:9,fontFamily:"monospace"}}>PARTIAL ANSWER</span>}
         </div>
       </div>
 
-      {(loading || hasText) && (
-        <div className="px-3 pt-2">
-          <AITelemetryIndicator
-            modelName={info.label}
-            provider={info.id.toUpperCase()}
-            isResponding={loading}
-            tokensUsed={hasText ? Math.floor(result.text.length / 4) : 120}
-            tokenLimit={128000}
-            messagesLeft={4850}
-            fallbackTarget={info.fallbackTarget}
-            compact={true}
-          />
+      {hasText && (
+        <div className="px-3 pt-2 text-[10px] text-slate-400 font-mono break-all">
+          <div>Reported model: {result.reported_model||"Not supplied by provider"}</div>
+          {result.reported_model&&result.reported_model!==result.requested_model&&<div>Provider returned a different model identifier.</div>}
+          <div>Provider token counts: input {result.prompt_tokens??"unknown"} · output {result.output_tokens??"unknown"}</div>
+          {result.status==="partial"&&<div>Non-standard stop: {result.finish_reason||"unknown"}; excluded from overlap and quickest response.</div>}
         </div>
       )}
 
@@ -121,10 +99,10 @@ function ProviderPanel({ info, result, loading, agreement, elapsed, isFastest })
         {hasError && (
           <div style={{ color: "#FF003C", fontSize: 12, fontFamily: "monospace", padding: "8px 0" }}>
             <i className="fa-solid fa-triangle-exclamation" style={{ marginRight: 6 }} />
-            {result.error === "timeout" ? "Request timed out (30s)" : result.error}
+            {STATUS_TEXT[result.status]||"Response not verified"}
           </div>
         )}
-        {hasText && <div style={{ fontSize: 13, color: "rgba(255,255,255,0.85)", lineHeight: 1.65 }}><MarkdownRenderer content={result.text} /></div>}
+        {hasText && <div style={{ fontSize: 13, color: "rgba(255,255,255,0.85)", lineHeight: 1.65 }}><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontFamily:"inherit",margin:0}}>{result.text}</pre></div>}
       </div>
     </div>
   );
@@ -135,53 +113,64 @@ export default function ModelFaceOff() {
   const [results, setResults] = useState({});
   const [loading, setLoading] = useState(false);
   const [ran, setRan] = useState(false);
-  const [agreement, setAgreement] = useState({});
-  const [timings, setTimings] = useState({});
-
-  async function runFaceOff(overridePrompt) {
-    const p = (overridePrompt || prompt).trim();
-    if (!p) { toast.error("Enter a prompt first"); return; }
-    if (loading) return;
-    if (overridePrompt) setPrompt(overridePrompt);
-    setLoading(true);
-    setRan(true);
-    setResults({});
-    setAgreement({});
-    setTimings({});
-    const t0 = Date.now();
-
-    try {
-      const data = await faceOffApi.run(p);
-      const tEnd = Date.now();
-      const byProvider = {};
-      const newTimings = {};
-      for (const r of data.results) {
-        byProvider[r.provider] = r;
-        if (r.text && !r.error) newTimings[r.provider] = r.elapsed_ms ?? (tEnd - t0);
+  const [requestError,setRequestError]=useState("");
+  const active=useRef(null),mounted=useRef(false),scope=useRef(getAuthToken());
+  const cancel=()=>{
+    active.current?.abort();
+    active.current=null;setLoading(false);setRan(false);setResults({});
+    setRequestError("Comparison cancelled locally; providers may still finish their requests.");
+  };
+  useEffect(()=>{
+    mounted.current=true;
+    const auth=()=>{
+      const current=getAuthToken();
+      if(scope.current!==current){
+        active.current?.abort();active.current=null;scope.current=current;
+        setPrompt("");setResults({});setLoading(false);setRan(false);setRequestError("");
       }
-      setResults(byProvider);
-      setTimings(newTimings);
-      setAgreement(computeAgreement(data.results));
-      const successful = data.results.filter(r => r.text && !r.error).length;
-      const failed = data.results.filter(r => r.error).length;
-      if (failed > 0 && successful === 0) toast.error("All providers failed — check API keys");
-      else if (failed > 0) toast.warning(`${failed} provider(s) unavailable`);
-      else toast.success(`All ${successful} models responded`);
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Face-Off request failed");
-    } finally {
-      setLoading(false);
+    };
+    window.addEventListener("omniverse:auth-changed",auth);
+    window.addEventListener("storage",auth);
+    return ()=>{
+      mounted.current=false;active.current?.abort();active.current=null;
+      window.removeEventListener("omniverse:auth-changed",auth);
+      window.removeEventListener("storage",auth);
+    };
+  },[]);
+  async function runFaceOff(overridePrompt) {
+    const p=(overridePrompt||prompt).trim();
+    if(!p||p.length>4000){toast.error("Enter a prompt of up to 4000 characters");return;}
+    if(active.current||!mounted.current||!scope.current||scope.current!==getAuthToken())return;
+    const token=scope.current,controller=new AbortController();
+    active.current=controller;
+    const current=()=>mounted.current&&active.current===controller&&scope.current===token&&getAuthToken()===token&&!controller.signal.aborted;
+    if(overridePrompt)setPrompt(overridePrompt);
+    setLoading(true);setRan(true);setResults({});setRequestError("");
+    try {
+      const data=await faceOffApi.run(p,token,controller.signal);
+      if(!current())return;
+      const normalized=normalizeFaceoff(data);
+      setResults(normalized);
+      const counts=summarizeFaceoff(normalized);
+      if(!counts.responded&&!counts.partial)toast.error("No provider returned a usable answer");
+      else if(counts.unavailable||counts.partial)toast.warning("Some providers did not return a complete comparison");
+      else toast.success("All four providers responded");
+    }catch{
+      if(current()){
+        setResults(Object.fromEntries(PROVIDERS.map(p=>[p.id,{status:"unverified"}])));
+        setRequestError("Comparison response could not be verified. Try again.");
+      }
+    }finally{
+      if(current()){active.current=null;setLoading(false);}
     }
   }
-
-  function handleKey(e) { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) runFaceOff(); }
-
-  const successCount = Object.values(results).filter(r => r.text && !r.error).length;
-  const fastestProvider = Object.keys(timings).length ? Object.entries(timings).sort((a, b) => a[1] - b[1])[0][0] : null;
+  function handleKey(e){if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)){e.preventDefault();runFaceOff();}}
+  const summary=summarizeFaceoff(results);
+  const fastestProvider=summary.fastest;
 
   return (
     <div style={{ height: "100%", display: "flex", flexDirection: "column", background: "radial-gradient(ellipse at 10% 0%, rgba(0,240,255,0.04) 0%, transparent 60%)", padding: "14px 16px", gap: 11, fontFamily: "sans-serif" }}>
-      <style>{`@keyframes shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}`}</style>
+      <style>{`@keyframes shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}} @media(max-width:540px){.faceoff-grid{grid-template-columns:1fr !important;grid-template-rows:none !important;overflow-y:auto}.faceoff-grid > div{min-height:220px}}`}</style>
 
       {/* Header */}
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
@@ -190,46 +179,39 @@ export default function ModelFaceOff() {
         </div>
         <div>
           <div style={{ color: "#E2E8F0", fontWeight: 700, fontSize: 14, letterSpacing: 0.5 }}>Model Face-Off</div>
-          <div style={{ color: "rgba(255,255,255,0.4)", fontSize: 10 }}>One prompt · All models · Side by side</div>
+          <div style={{ color: "rgba(255,255,255,0.4)", fontSize: 10 }}>One prompt · Four configured providers · Side by side</div>
         </div>
-        {ran && !loading && successCount > 0 && (
-          <div style={{ marginLeft: "auto", display: "flex", gap: 5 }}>
-            {Object.entries(agreement).map(([provider, score]) => (
-              <div key={provider} style={{ fontSize: 9, fontFamily: "monospace", color: "rgba(255,255,255,0.45)", background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)", padding: "2px 7px", borderRadius: 4 }}>
-                {PROVIDERS.find(p => p.id === provider)?.label?.split(" ")[0]}{" "}
-                <span style={{ color: score >= 0.55 ? "#39FF14" : score >= 0.30 ? "#FFA000" : "#FF003C" }}>{Math.round(score * 100)}%</span>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
 
       {/* Prompt input */}
       <div style={{ borderRadius: 10, border: "1px solid rgba(255,255,255,0.1)", background: "rgba(255,255,255,0.03)", overflow: "hidden", flexShrink: 0 }}>
         <textarea
-          value={prompt}
+          aria-label="Comparison prompt" maxLength={4000} value={prompt}
           onChange={e => setPrompt(e.target.value)}
           onKeyDown={handleKey}
           disabled={loading}
-          placeholder={"Ask anything… every model answers simultaneously.\nTry a coding question or controversial topic to see where they diverge."}
+          placeholder={"Compare a question across four configured providers…\nDo not include confidential information."}
           rows={2}
           style={{ width: "100%", boxSizing: "border-box", background: "transparent", border: "none", outline: "none", color: "#E2E8F0", fontSize: 13, lineHeight: 1.6, padding: "10px 13px", resize: "none", fontFamily: "inherit" }}
         />
         <div style={{ padding: "6px 10px", borderTop: "1px solid rgba(255,255,255,0.06)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <span style={{ color: "rgba(255,255,255,0.22)", fontSize: 10, fontFamily: "monospace" }}>⌘↵ · {prompt.length}/4000</span>
-          <button onClick={() => runFaceOff()} disabled={loading || !prompt.trim()} style={{ background: loading ? "rgba(0,240,255,0.06)" : "rgba(0,240,255,0.14)", border: "1px solid rgba(0,240,255,0.35)", color: loading ? "rgba(0,240,255,0.45)" : "#00F0FF", borderRadius: 7, padding: "5px 14px", fontSize: 11, fontFamily: "monospace", fontWeight: 700, cursor: loading ? "not-allowed" : "pointer", display: "flex", alignItems: "center", gap: 5, transition: "all 0.2s", letterSpacing: 0.5 }}>
+          <button onClick={() => runFaceOff()} disabled={loading || !prompt.trim() || !scope.current} style={{ background: loading ? "rgba(0,240,255,0.06)" : "rgba(0,240,255,0.14)", border: "1px solid rgba(0,240,255,0.35)", color: loading ? "rgba(0,240,255,0.45)" : "#00F0FF", borderRadius: 7, padding: "5px 14px", fontSize: 11, fontFamily: "monospace", fontWeight: 700, cursor: loading ? "not-allowed" : "pointer", display: "flex", alignItems: "center", gap: 5, transition: "all 0.2s", letterSpacing: 0.5 }}>
             {loading ? <><i className="fa-solid fa-circle-notch fa-spin" style={{ fontSize: 10 }} /> RUNNING…</> : <><i className="fa-solid fa-bolt-lightning" style={{ fontSize: 10 }} /> RUN FACE-OFF</>}
           </button>
         </div>
       </div>
 
+      <div className="text-[10px] text-slate-400 font-mono">Your prompt is sent once to each available configured provider, without fallback. Their answers and timing are not independent proof of correctness.</div>
+      {loading&&<button onClick={cancel} className="self-start text-xs text-cyan-400 underline">Cancel comparison</button>}
+      {requestError&&<div role="alert" className="text-xs text-amber-300">{requestError}</div>}
       {/* Example prompt chips */}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, flexShrink: 0 }}>
         {EXAMPLE_PROMPTS.map(ex => (
           <button
             key={ex.label}
             onClick={() => runFaceOff(ex.text)}
-            disabled={loading}
+            disabled={loading || !scope.current}
             style={{ fontSize: 10, fontFamily: "monospace", padding: "4px 10px", borderRadius: 20, border: "1px solid rgba(255,255,255,0.12)", background: "rgba(255,255,255,0.04)", color: "rgba(255,255,255,0.6)", cursor: loading ? "not-allowed" : "pointer", transition: "all 0.15s", whiteSpace: "nowrap", opacity: loading ? 0.4 : 1 }}
             onMouseEnter={e => { if (!loading) { e.target.style.background = "rgba(0,240,255,0.08)"; e.target.style.borderColor = "rgba(0,240,255,0.3)"; e.target.style.color = "#00F0FF"; }}}
             onMouseLeave={e => { e.target.style.background = "rgba(255,255,255,0.04)"; e.target.style.borderColor = "rgba(255,255,255,0.12)"; e.target.style.color = "rgba(255,255,255,0.6)"; }}
@@ -240,28 +222,25 @@ export default function ModelFaceOff() {
       </div>
 
       {/* Panel grid */}
-      <div style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr 1fr", gridTemplateRows: "1fr 1fr", gap: 9, minHeight: 0 }}>
+      <div className="faceoff-grid" style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr 1fr", gridTemplateRows: "1fr 1fr", gap: 9, minHeight: 0 }}>
         {PROVIDERS.map(info => (
           <ProviderPanel
             key={info.id}
             info={info}
             result={results[info.id] || null}
             loading={loading}
-            agreement={agreement[info.id]}
-            elapsed={timings[info.id]}
+            overlap={summary.overlap[info.id]}
             isFastest={fastestProvider === info.id}
           />
         ))}
       </div>
 
-      {/* Legend */}
-      {ran && !loading && successCount > 1 && (
-        <div style={{ flexShrink: 0, display: "flex", gap: 12, alignItems: "center", padding: "5px 11px", borderRadius: 6, background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.05)", fontSize: 9, fontFamily: "monospace", color: "rgba(255,255,255,0.35)" }}>
-          <span>CONSENSUS:</span>
-          <span><span style={{ color: "#39FF14" }}>≥55%</span> agree</span>
-          <span><span style={{ color: "#FFA000" }}>30–54%</span> partial</span>
-          <span><span style={{ color: "#FF003C" }}>&lt;30%</span> diverge</span>
-          <span style={{ marginLeft: "auto" }}>{successCount}/{PROVIDERS.length} responded{fastestProvider && ` · ⚡ ${PROVIDERS.find(p => p.id === fastestProvider)?.label} fastest (${(timings[fastestProvider]/1000).toFixed(1)}s)`}</span>
+      {/* Legend: evidence, not a leaderboard of correctness */}
+      {ran && !loading && (
+        <div role="status" style={{flexShrink:0,display:"flex",flexWrap:"wrap",gap:7,alignItems:"center",padding:"5px 11px",borderRadius:6,background:"rgba(255,255,255,0.02)",border:"1px solid rgba(255,255,255,0.05)",fontSize:10,fontFamily:"monospace",color:"rgba(255,255,255,0.55)"}}>
+          <span>{summary.responded}/4 full responses · {summary.partial} partial · {4-summary.responded-summary.partial} unavailable</span>
+          <span>Word overlap measures shared vocabulary, not factual agreement.</span>
+          {fastestProvider&&<span>⚡ {PROVIDERS.find(p=>p.id===fastestProvider)?.label} quickest observed response ({(results[fastestProvider].elapsed_ms/1000).toFixed(2)}s, includes network)</span>}
         </div>
       )}
     </div>

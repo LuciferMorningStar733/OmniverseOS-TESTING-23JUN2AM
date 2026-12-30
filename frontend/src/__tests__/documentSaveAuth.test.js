@@ -22,3 +22,9 @@ test("Code Studio snapshot and proposal share real auth-bound request intercepto
  await expect(codeStudioApi.propose({instruction:"local fixture"},"fixture-A")).rejects.toThrow("Editor session changed");
  expect(adapter).not.toHaveBeenCalled();
 });
+test("Face-Off cannot send a prior account prompt after auth changes",async()=>{
+ const {faceOffApi}=require("../lib/api");
+ setAuthToken("fixture-B");const adapter=jest.fn();api.defaults.adapter=adapter;
+ await expect(faceOffApi.run("private synthetic prompt","fixture-A",new AbortController().signal)).rejects.toThrow("Editor session changed");
+ expect(adapter).not.toHaveBeenCalled();
+});
