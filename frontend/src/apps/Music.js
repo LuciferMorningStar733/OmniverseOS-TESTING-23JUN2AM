@@ -1,817 +1,215 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { toast } from "sonner";
+import React,{useEffect,useRef,useState} from "react";
+import {motion,useReducedMotion} from "framer-motion";
+import {getAuthToken} from "../lib/api";
+import {AUDIO_LIMIT,collectAudio,audioDuration,audioTime,formatAudioTime,chooseAdjacent} from "../lib/localAudioSession";
+import {formatSize} from "../lib/workspaceFiles";
 
-// ── Curated library ────────────────────────────────────────────────────────
-// Priority order: live-radio streams (never go down) → official artist
-// channels (VEVO / label-verified) → well-known long-standing uploads.
-// Auto-skip handles any stale IDs gracefully.
-const LIBRARY = [
-  // ── Live radio — 24/7 streams, almost impossible to take down ─────────
-  { id: "jfKfPfyJRdk", title: "Lofi Hip Hop Radio",      artist: "Lofi Girl",           genre: "Lo-Fi",    live: true  },
-  { id: "rUxyKA_-grg", title: "Lofi Study Radio",        artist: "Lofi Girl",           genre: "Lo-Fi",    live: true  },
-  { id: "4xDzrJKXOOY", title: "Synthwave Radio",         artist: "Nightwave Plaza",     genre: "Synthwave",live: true  },
-  { id: "7NOSDKb0HlU", title: "Late Night Vibes",        artist: "Lofi Records",        genre: "Lo-Fi",    live: true  },
-  { id: "Na0w3Mz46GA", title: "Dark Synth Radio",        artist: "Retrowave",           genre: "Synthwave",live: true  },
-  { id: "DWcJFNfaw9c", title: "Jazz & Bossa Nova Radio",  artist: "Lofi Records",        genre: "Lo-Fi",    live: true  },
+const transition=e=>e.type==="omniverse:auth-changed"||(e.type==="storage"&&(e.key===null||(e.key==="omniverse_token"&&e.oldValue!==e.newValue)));
+const control="flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs border border-white/15 bg-white/[0.04] hover:bg-white/10 transition disabled:opacity-40 disabled:cursor-not-allowed";
+const accent="#00F0FF";
 
-  // ── Synthwave / Electronic ─────────────────────────────────────────────
-  { id: "wCTSOiJ0Gbs", title: "Nightcall",               artist: "Kavinsky",            genre: "Synthwave" },
-  { id: "qB3yKCWKRsE", title: "Turbo Killer",            artist: "Carpenter Brut",      genre: "Synthwave" },
-  { id: "MV_3Dpw-BRY", title: "Dark All Day",            artist: "Gunship",             genre: "Synthwave" },
-  { id: "dX3k_QDnzHE", title: "Midnight City",           artist: "M83",                 genre: "Synthwave" },
-  { id: "gAjR4_CbPpQ", title: "Harder Better Faster",    artist: "Daft Punk",           genre: "Electronic"},
-  { id: "5NV6Rdv1h3I", title: "Get Lucky",               artist: "Daft Punk",           genre: "Electronic"},
-  { id: "tCnBrrnBKoE", title: "D.A.N.C.E.",              artist: "Justice",             genre: "Electronic"},
-  { id: "3sMNDGYPCOk", title: "Awake",                   artist: "Tycho",               genre: "Synthwave" },
-  { id: "y8OnoxKotPQ", title: "Redline",                 artist: "Electric Youth",      genre: "Synthwave" },
-  { id: "RxabLA7UQ9k", title: "Midnight Cruising",       artist: "Midnight",            genre: "Synthwave" },
-  { id: "G2OhFoYjWGk", title: "Neon Noir",               artist: "Dance With The Dead", genre: "Cyberpunk" },
-  { id: "W4ha7hCNvCQ", title: "Crystals",                artist: "The Midnight",        genre: "Synthwave" },
-  { id: "JvKIWJHaMiQ", title: "Days of Thunder",         artist: "The Midnight",        genre: "Synthwave" },
-  { id: "otcv_Q-9xRE", title: "America 2",               artist: "The Midnight",        genre: "Synthwave" },
+function PlayingBars({playing}){
+ const reduced=useReducedMotion();
+ return <div aria-hidden="true" className="flex items-end gap-[3px] h-9">
+  {[.6,1,.75,.9,.5,.8,.65].map((h,i)=><motion.div key={i} style={{height:26,width:4,backgroundColor:accent,originY:1,borderRadius:3}}
+   animate={playing&&!reduced?{scaleY:[h,.25,h]}:{scaleY:.25}} transition={playing&&!reduced?{duration:.7+i*.075,repeat:Infinity,ease:"easeInOut"}:{duration:0}}/>)}
+ </div>;
+}
+export default function Music(){
+ const [identity,setIdentity]=useState(()=>({scope:getAuthToken(),epoch:0}));
+ useEffect(()=>{
+  const changed=e=>{if(transition(e))setIdentity(v=>({scope:getAuthToken(),epoch:v.epoch+1}));};
+  window.addEventListener("omniverse:auth-changed",changed);window.addEventListener("storage",changed);
+  return()=>{window.removeEventListener("omniverse:auth-changed",changed);window.removeEventListener("storage",changed);};
+ },[]);
+ if(!identity.scope||identity.scope!==getAuthToken())return <div data-testid="music-app" className="h-full p-5 text-white" role="status">Sign in to open your local music session.</div>;
+ return <LocalMusic key={identity.epoch} scope={identity.scope}/>;
+}
+function LocalMusic({scope}){
+ const [entries,setEntries]=useState([]),[selection,setSelection]=useState(null),[message,setMessage]=useState("");
+ const [favorites,setFavorites]=useState([]),[filter,setFilter]=useState(false),[search,setSearch]=useState(""),[shuffle,setShuffle]=useState(false);
+ const next=useRef(0),fileInput=useRef(null),rows=useRef([]),live=useRef(false),retired=useRef(false);
+ useEffect(()=>{
+  live.current=true;
+  const revoke=e=>{if(transition(e)){retired.current=true;live.current=false;rows.current=[];}};
+  window.addEventListener("omniverse:auth-changed",revoke);window.addEventListener("storage",revoke);
+  return()=>{live.current=false;window.removeEventListener("omniverse:auth-changed",revoke);window.removeEventListener("storage",revoke);};
+ },[]);
+ const current=()=>live.current&&!retired.current&&scope===getAuthToken();
+ const add=e=>{
+  const files=Array.from(e.target.files||[]);e.target.value="";
+  if(!current()||!files.length)return;
+  const result=collectAudio(rows.current,files,()=>++next.current);
+  rows.current=result.entries;setEntries(result.entries);
+  const m=[];
+  if(result.added)m.push(result.added+" added to session.");
+  if(result.invalid)m.push(result.invalid+" unsupported, empty or oversized file(s) skipped.");
+  if(result.full)m.push(result.full+" skipped: session limit reached.");
+  setMessage(m.join(" "));
+ };
+ const choose=row=>{if(current())setSelection({id:row.id,ticket:++next.current});};
+ const remove=row=>{
+  if(!current())return;
+  const remaining=rows.current.filter(r=>r.id!==row.id);rows.current=remaining;setEntries(remaining);
+  setFavorites(v=>v.filter(id=>id!==row.id));setSelection(s=>s?.id===row.id?null:s);setMessage("Removed from session; original file unchanged.");
+ };
+ const fav=id=>{if(current())setFavorites(v=>v.includes(id)?v.filter(x=>x!==id):[...v,id]);};
+ const selected=entries.find(r=>r.id===selection?.id);
+ const move=direction=>{
+  if(!current()||!selected)return;
+  const row=chooseAdjacent(rows.current,selected.id,direction,shuffle);if(row)choose(row);
+ };
+ const visible=entries.filter(r=>(!filter||favorites.includes(r.id))&&r.file.name.toLowerCase().includes(search.trim().toLowerCase()));
+ if(retired.current||scope!==getAuthToken())return <div data-testid="music-app" role="status" className="p-5 text-white">Music session changed.</div>;
+ return <div className="flex flex-col h-full text-white bg-[#070912] overflow-y-auto" data-testid="music-app">
+  <div className="px-4 py-3 border-b border-white/10 flex flex-wrap items-center gap-2">
+   <div className="flex-1 min-w-[160px]"><div className="mono-label text-cyan-300">// Local music</div><h1 className="font-heading text-lg font-bold">Music</h1><p className="text-[11px] text-slate-400">Choose audio files you have permission to play. Nothing is uploaded or saved; your playlist is local to this session.</p></div>
+   <input ref={fileInput} type="file" aria-label="Choose local audio" multiple accept=".mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.flac,.webm,audio/mpeg,audio/mp4,audio/x-m4a,audio/aac,audio/wav,audio/x-wav,audio/ogg,audio/opus,audio/flac,audio/webm" className="sr-only" onChange={add}/>
+   <button className={control} disabled={entries.length>=AUDIO_LIMIT} onClick={()=>{if(current())fileInput.current?.click();}}>Add audio</button>
+  </div>
+  {message&&<p role="status" className="px-4 py-2 text-xs text-slate-300">{message}</p>}
+  <div className="flex-1 min-h-0 grid grid-cols-1 sm:grid-cols-5">
+   <aside className="sm:col-span-2 border-b sm:border-b-0 sm:border-r border-white/10 p-3 overflow-auto">
+    <div className="mono-label mb-2">// Session playlist · {entries.length}/{AUDIO_LIMIT}</div>
+    <div className="flex flex-wrap gap-2 mb-3">
+     <input aria-label="Search audio" placeholder="Search filename" value={search} onChange={e=>setSearch(e.target.value)} className="min-w-0 flex-1 text-xs rounded-lg border border-white/10 bg-white/5 px-2 py-2"/>
+     <button aria-pressed={filter} className={control} onClick={()=>setFilter(v=>!v)}>Favourites</button>
+    </div>
+    {!visible.length&&<p className="text-xs text-slate-400">{entries.length?"No matching audio files.":"Your session playlist is empty."}</p>}
+    <div className="space-y-2">
+     {visible.map(row=><article key={row.id} className="flex items-center gap-1 rounded-xl p-2 border border-white/10 hover:bg-white/5 transition">
+      <button className={"min-w-0 flex flex-1 items-center gap-2 text-left rounded-lg p-1 "+(selected?.id===row.id?"bg-cyan-400/10":"")} aria-pressed={selected?.id===row.id} aria-label={"Open "+row.file.name} onClick={()=>choose(row)}>
+       <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 bg-gradient-to-br from-[#34245c] to-[#0d4257]" aria-hidden="true"><i className="fa-solid fa-music text-cyan-200"/></div>
+       <div className="min-w-0"><div className="text-xs font-semibold break-words">{row.file.name}</div><p className="text-[10px] text-slate-500">{formatSize(row.file.size)}</p></div>
+      </button>
+      <button className="p-2 text-xs hover:text-cyan-300" aria-pressed={favorites.includes(row.id)} aria-label={"Favourite "+row.file.name} onClick={()=>fav(row.id)}><i aria-hidden="true" className={(favorites.includes(row.id)?"fa-solid":"fa-regular")+" fa-heart"}/></button>
+      <button className="p-2 text-xs hover:text-red-300" aria-label={"Remove "+row.file.name} onClick={()=>remove(row)}><i aria-hidden="true" className="fa-solid fa-xmark"/></button>
+     </article>)}
+    </div>
+   </aside>
+   <section className="sm:col-span-3 min-w-0 flex flex-col p-4 gap-3">
+    {selected?<AudioPlayer key={selection.ticket} row={selected} scope={scope} shuffle={shuffle} toggleShuffle={()=>setShuffle(v=>!v)} many={entries.length>1} onPrev={()=>move(-1)} onNext={()=>move(1)}/>:<div className="flex-1 min-h-[220px] flex flex-col items-center justify-center p-4 rounded-2xl border border-white/10 text-center" style={{background:"radial-gradient(circle at 65% 25%, #1f4260, #090c1b 67%)"}}>
+     <div className="w-24 h-24 rounded-full flex items-center justify-center border border-cyan-300/20 mb-4"><i className="fa-solid fa-record-vinyl text-5xl text-cyan-300/60"/></div>
+     <h2 className="font-heading font-bold">No track selected</h2><p className="text-xs text-slate-400 mt-2">Add audio, select a track, then press Play.</p>
+    </div>}
+    <p className="text-[10px] text-slate-500">Up to 20 files, 128 MiB each, 512 MiB total. Codec support depends on your browser. No automatic play or advance.</p>
+   </section>
+  </div>
+ </div>;
+}
 
-  // ── Cyberpunk / OST ────────────────────────────────────────────────────
-  { id: "b_09K4NFBXQ", title: "Cyberpunk 2077 OST",      artist: "Marcin Przybylowicz", genre: "Cyberpunk" },
-  { id: "lTRiuFIWV54", title: "Night City Radio",         artist: "CDPR",               genre: "Cyberpunk" },
-  { id: "5yx6BWlEVcY", title: "Ghost in the Shell OST",  artist: "Kenji Kawai",         genre: "Ambient"   },
-  { id: "pi_rFNn6sSs", title: "Blade Runner Blues",      artist: "Vangelis",            genre: "Ambient"   },
-
-  // ── Ambient / Focus ────────────────────────────────────────────────────
-  { id: "hHW1oY26kxQ", title: "Music for Airports",      artist: "Brian Eno",           genre: "Ambient"   },
-  { id: "5qJp6xlKEug", title: "The Sun's Gone Dim",      artist: "Johann Johannsson",   genre: "Ambient"   },
-  { id: "MzDJQNvM6xk", title: "Trans-Europe Express",    artist: "Kraftwerk",           genre: "Electronic"},
-];
-
-const GENRES = ["All", "Lo-Fi", "Synthwave", "Electronic", "Cyberpunk", "Ambient", "Custom"];
-
-// ── YouTube thumbnail ──────────────────────────────────────────────────────
-const thumb = (id) => `https://img.youtube.com/vi/${id}/mqdefault.jpg`;
-
-// ── Load YT IFrame API once globally ──────────────────────────────────────
-let YT_API_LOADED = false;
-let YT_API_CALLBACKS = [];
-function loadYTApi(cb) {
-  if (window.YT && window.YT.Player) { cb(); return; }
-  YT_API_CALLBACKS.push(cb);
-  if (YT_API_LOADED) return;
-  YT_API_LOADED = true;
-  window.onYouTubeIframeAPIReady = () => {
-    YT_API_CALLBACKS.forEach((fn) => fn());
-    YT_API_CALLBACKS = [];
+function AudioPlayer({row,scope,shuffle,toggleShuffle,many,onPrev,onNext}){
+ const ref=useRef(null),resource=useRef(null),playAttempt=useRef(0);
+ const [state,setState]=useState({kind:"loading",duration:null,time:0,playing:false,buffering:false,starting:false,volume:1,repeat:false,message:""});
+ const reduced=useReducedMotion();
+ useEffect(()=>{
+  const player=ref.current;
+  if(!player||scope!==getAuthToken())return;
+  let url,active=true,timer;
+  const owned=()=>active&&scope===getAuthToken()&&player.getAttribute("src")===url;
+  const confirmed=()=>owned()&&player.currentSrc===url;
+  const handlers={};
+  const release=()=>{
+   if(!active)return;active=false;playAttempt.current++;
+   if(resource.current?.player===player)resource.current=null;
+   clearTimeout(timer);Object.entries(handlers).forEach(([name,fn])=>player.removeEventListener(name,fn));
+   window.removeEventListener("omniverse:auth-changed",revoked);window.removeEventListener("storage",revoked);
+   if(url){
+    try{player.pause();}catch{/* detached */}
+    player.removeAttribute("src");try{player.load();}catch{/* decoder unavailable */}
+    try{URL.revokeObjectURL(url);}catch{/* already released */}
+   }
   };
-  const tag = document.createElement("script");
-  tag.src = "https://www.youtube.com/iframe_api";
-  document.head.appendChild(tag);
-}
-
-// ── Time formatter ─────────────────────────────────────────────────────────
-function fmt(s) {
-  if (!s || isNaN(s)) return "–:––";
-  const m = Math.floor(s / 60);
-  const sec = Math.floor(s % 60).toString().padStart(2, "0");
-  return `${m}:${sec}`;
-}
-
-// ── Extract YouTube ID from URL or bare ID ─────────────────────────────────
-function extractYTId(input) {
-  const patterns = [
-    /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([A-Za-z0-9_-]{11})/,
-    /^([A-Za-z0-9_-]{11})$/,
-  ];
-  for (const re of patterns) {
-    const m = input.match(re);
-    if (m) return m[1];
+  const fail=message=>{if(!owned())return;release();setState(s=>({...s,kind:"error",message,playing:false,starting:false,buffering:false}));};
+  const updateMeta=()=>{
+   if(!confirmed())return;
+   const duration=audioDuration(player);
+   if(duration===null){fail("A finite audio duration could not be verified.");return;}
+   clearTimeout(timer);
+   setState(s=>({...s,kind:"ready",duration,time:audioTime(player,duration),volume:player.volume,repeat:player.loop}));
+  };
+  const updateTime=()=>{if(confirmed()){const duration=audioDuration(player);if(duration!==null)setState(s=>({...s,duration,time:audioTime(player,duration)}));}};
+  handlers.loadedmetadata=updateMeta;
+  handlers.durationchange=()=>{if(confirmed()&&player.readyState>=1)updateMeta();};
+  handlers.timeupdate=updateTime;handlers.seeked=updateTime;
+  handlers.play=()=>{if(confirmed()&&!player.paused)setState(s=>({...s,starting:true,message:""}));};
+  handlers.playing=()=>{if(confirmed()&&!player.paused)setState(s=>({...s,playing:true,starting:false,buffering:false,message:""}));};
+  handlers.pause=()=>{if(confirmed()&&player.paused){playAttempt.current++;setState(s=>({...s,playing:false,starting:false,buffering:false}));}};
+  handlers.waiting=()=>{if(confirmed()&&!player.paused)setState(s=>({...s,playing:false,buffering:true}));};
+  handlers.ended=()=>{if(confirmed()&&player.ended){playAttempt.current++;setState(s=>({...s,playing:false,starting:false,buffering:false,time:audioTime(player,audioDuration(player))}));}};
+  handlers.volumechange=()=>{if(confirmed())setState(s=>({...s,volume:player.volume}));};
+  handlers.error=()=>{if(owned()&&(!player.currentSrc||player.currentSrc===url))fail("This audio file could not be decoded by your browser.");};
+  const revoked=e=>{if(transition(e))release();};
+  setState({kind:"loading",duration:null,time:0,playing:false,buffering:false,starting:false,volume:1,repeat:false,message:""});
+  try{
+   url=URL.createObjectURL(row.file);
+   if(typeof url!=="string"||!url.startsWith("blob:"))throw Error("Local URL unavailable");
+   Object.entries(handlers).forEach(([name,fn])=>player.addEventListener(name,fn));
+   window.addEventListener("omniverse:auth-changed",revoked);window.addEventListener("storage",revoked);
+   resource.current={player,confirmed};
+   timer=setTimeout(()=>fail("Audio metadata timed out. Reopen the file to retry."),15000);
+   player.setAttribute("src",url);
+  }catch{release();if(scope===getAuthToken())setState(s=>({...s,kind:"error",message:"Local audio playback is unavailable in this browser."}));}
+  return release;
+ },[row,scope]);
+ const usable=()=>state.kind==="ready"&&scope===getAuthToken()&&resource.current?.confirmed()?resource.current:null;
+ const toggle=async()=>{
+  const r=usable();if(!r)return;
+  if(state.playing||state.starting||state.buffering){
+   playAttempt.current++;
+   try{
+    r.player.pause();
+    // Browsers need not dispatch pause if a requested play was still
+    // pending and the element was already paused. Read the actual state.
+    if(resource.current===r&&r.confirmed()&&r.player.paused)setState(s=>({...s,playing:false,starting:false,buffering:false}));
+   }catch{setState(s=>({...s,message:"Pause was not confirmed."}));}
+   return;
   }
-  return null;
-}
-
-// ── Shuffle array (Fisher–Yates) ───────────────────────────────────────────
-function shuffle(arr) {
-  const a = [...arr];
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
-  }
-  return a;
-}
-
-// ── Animated waveform bars ─────────────────────────────────────────────────
-function Waveform({ active, color = "#00F0FF" }) {
-  return (
-    <div className="flex items-end gap-[2px] h-4" aria-hidden>
-      {[0.6, 1, 0.75, 0.9, 0.55, 0.8, 0.65].map((h, i) => (
-        <motion.div
-          key={i}
-          style={{ height: 16, originY: 1, backgroundColor: color, width: 3, borderRadius: 2 }}
-          animate={
-            active
-              ? { scaleY: [h, 1, 0.3, h], opacity: [0.75, 1, 0.55, 0.75] }
-              : { scaleY: 0.2, opacity: 0.25 }
-          }
-          transition={{ duration: 0.75 + i * 0.1, repeat: Infinity, ease: "easeInOut", delay: i * 0.07 }}
-        />
-      ))}
-    </div>
-  );
-}
-
-// ── REPEAT modes ──────────────────────────────────────────────────────────
-const REPEAT = { OFF: "off", ONE: "one", ALL: "all" };
-
-// ═══════════════════════════════════════════════════════════════════════════
-export default function Music() {
-  const [library,      setLibrary]      = useState(LIBRARY);
-  const [queue,        setQueue]        = useState(LIBRARY.map((_, i) => i));  // ordered indices
-  const [queuePos,     setQueuePos]     = useState(0);   // position inside queue
-  const [playing,      setPlaying]      = useState(false);
-  const [loading,      setLoading]      = useState(false);
-  const [progress,     setProgress]     = useState(0);
-  const [currentSec,   setCurrentSec]   = useState(0);
-  const [durationSec,  setDurationSec]  = useState(0);
-  const [apiReady,     setApiReady]     = useState(false);
-  const [volume,       setVolume]       = useState(80);
-  const [shuffleOn,    setShuffleOn]    = useState(false);
-  const [repeat,       setRepeat]       = useState(REPEAT.OFF);
-  const [genre,        setGenre]        = useState("All");
-  const [search,       setSearch]       = useState("");
-  const [customUrl,    setCustomUrl]    = useState("");
-  const [customErr,    setCustomErr]    = useState("");
-  const [brokenIds,    setBrokenIds]    = useState(new Set());
-  const [skipTimer,    setSkipTimerState] = useState(null); // ms remaining before auto-skip
-
-  const playerRef    = useRef(null);
-  const containerRef = useRef(null);
-  const timerRef     = useRef(null);       // progress poll
-  const skipRef      = useRef(null);       // auto-skip setTimeout
-  const skipCountRef = useRef(0);          // countdown display
-  const mountedRef   = useRef(true);
-  const autoPlayRef  = useRef(false);      // should new track auto-play?
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; clearInterval(timerRef.current); clearTimeout(skipRef.current); };
-  }, []);
-
-  // ── Current track index (from queue) ─────────────────────────────────────
-  const trackIdx = queue[queuePos] ?? 0;
-  const track = library[trackIdx] || library[0];
-
-  // ── Filtered view ─────────────────────────────────────────────────────────
-  const filtered = library.filter((t) => {
-    if (genre !== "All" && t.genre !== genre) return false;
-    if (search && !`${t.title} ${t.artist}`.toLowerCase().includes(search.toLowerCase())) return false;
-    return true;
-  });
-
-  // ── Rebuild queue when shuffle or library changes ─────────────────────────
-  useEffect(() => {
-    const indices = library.map((_, i) => i);
-    const newQueue = shuffleOn ? shuffle(indices) : indices;
-    // Keep the current track at the front of the new queue
-    const curIdx = trackIdx;
-    const pos = newQueue.indexOf(curIdx);
-    const reordered = pos >= 0 ? [curIdx, ...newQueue.filter((i) => i !== curIdx)] : newQueue;
-    setQueue(reordered);
-    setQueuePos(0);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shuffleOn, library.length]);
-
-  // ── Load YouTube IFrame API ───────────────────────────────────────────────
-  useEffect(() => { loadYTApi(() => { if (mountedRef.current) setApiReady(true); }); }, []);
-
-  // ── Navigate to a specific library index ─────────────────────────────────
-  const goToLibraryIndex = useCallback((libIdx, shouldPlay = true) => {
-    autoPlayRef.current = shouldPlay;
-    const posInQueue = queue.indexOf(libIdx);
-    if (posInQueue >= 0) {
-      setQueuePos(posInQueue);
-    } else {
-      // not in current queue — rebuild with this track first
-      setQueue((q) => [libIdx, ...q.filter((i) => i !== libIdx)]);
-      setQueuePos(0);
-    }
-  }, [queue]);
-
-  const goNext = useCallback(() => {
-    clearTimeout(skipRef.current);
-    if (repeat === REPEAT.ONE) {
-      // restart same track by incrementing then decrementing (forces useEffect)
-      autoPlayRef.current = true;
-      setQueuePos((p) => {
-        setTimeout(() => setQueuePos(p), 0);
-        return p;
-      });
-      return;
-    }
-    autoPlayRef.current = true;
-    setQueuePos((p) => {
-      const next = p + 1;
-      if (next >= queue.length) {
-        if (repeat === REPEAT.ALL) return 0;
-        setPlaying(false);
-        return p;
-      }
-      return next;
-    });
-  }, [queue.length, repeat]);
-
-  const goPrev = useCallback(() => {
-    clearTimeout(skipRef.current);
-    autoPlayRef.current = true;
-    if (currentSec > 3) {
-      // restart current track
-      playerRef.current?.seekTo(0, true);
-      setCurrentSec(0);
-      setProgress(0);
-      return;
-    }
-    setQueuePos((p) => Math.max(0, p - 1));
-  }, [currentSec]);
-
-  // ── Build / rebuild YT player when track changes ──────────────────────────
-  useEffect(() => {
-    if (!apiReady || !containerRef.current) return;
-
-    clearInterval(timerRef.current);
-    clearTimeout(skipRef.current);
-    if (playerRef.current) {
-      try { playerRef.current.destroy(); } catch (_) {}
-      playerRef.current = null;
-    }
-    if (mountedRef.current) {
-      setProgress(0);
-      setCurrentSec(0);
-      setDurationSec(0);
-      setLoading(true);
-      setSkipTimerState(null);
-    }
-
-    const shouldAutoPlay = autoPlayRef.current !== false;
-
-    playerRef.current = new window.YT.Player(containerRef.current, {
-      videoId: track.id,
-      playerVars: {
-        autoplay:       shouldAutoPlay ? 1 : 0,
-        controls:       0,
-        disablekb:      1,
-        modestbranding: 1,
-        rel:            0,
-        iv_load_policy: 3,
-        playsinline:    1,
-        // origin helps some restricted embeds load correctly
-        origin:         window.location.origin || "https://omniverseos.app",
-      },
-      events: {
-        onReady(e) {
-          if (!mountedRef.current) return;
-          e.target.setVolume(volume);
-          if (shouldAutoPlay) {
-            e.target.playVideo();
-          }
-          setLoading(false);
-          setDurationSec(e.target.getDuration() || 0);
-        },
-        onStateChange(e) {
-          if (!mountedRef.current) return;
-          const { PlayerState } = window.YT;
-          if (e.data === PlayerState.PLAYING) {
-            setPlaying(true);
-            setLoading(false);
-            setDurationSec(e.target.getDuration() || 0);
-            clearInterval(timerRef.current);
-            timerRef.current = setInterval(() => {
-              if (!mountedRef.current) return;
-              const cur = e.target.getCurrentTime() || 0;
-              const dur = e.target.getDuration()    || 1;
-              setCurrentSec(cur);
-              setProgress(cur / dur);
-            }, 500);
-          } else if (e.data === PlayerState.PAUSED) {
-            setPlaying(false);
-            clearInterval(timerRef.current);
-          } else if (e.data === PlayerState.BUFFERING) {
-            setLoading(true);
-          } else if (e.data === PlayerState.ENDED) {
-            setPlaying(false);
-            clearInterval(timerRef.current);
-            goNext();
-          } else if (e.data === PlayerState.CUED) {
-            setLoading(false);
-          }
-        },
-        onError(e) {
-          if (!mountedRef.current) return;
-          setLoading(false);
-          setPlaying(false);
-          clearInterval(timerRef.current);
-
-          // Mark this track as broken so the UI shows a badge
-          setBrokenIds((prev) => new Set([...prev, track.id]));
-
-          // Auto-skip to next after 3s countdown
-          let remaining = 3;
-          setSkipTimerState(remaining);
-          const tick = setInterval(() => {
-            remaining -= 1;
-            if (mountedRef.current) setSkipTimerState(remaining);
-            if (remaining <= 0) {
-              clearInterval(tick);
-              if (mountedRef.current) {
-                setSkipTimerState(null);
-                toast.warning(`Track unavailable — skipping to next`, { duration: 2000 });
-                autoPlayRef.current = true;
-                goNext();
-              }
-            }
-          }, 1000);
-          skipRef.current = tick;
-        },
-      },
-    });
-
-    return () => {
-      clearInterval(timerRef.current);
-    };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiReady, trackIdx]);
-
-  // ── Volume sync ───────────────────────────────────────────────────────────
-  useEffect(() => {
-    playerRef.current?.setVolume?.(volume);
-  }, [volume]);
-
-  // ── Controls ──────────────────────────────────────────────────────────────
-  const togglePlay = useCallback(() => {
-    if (!playerRef.current) return;
-    if (playing) { playerRef.current.pauseVideo(); }
-    else         { playerRef.current.playVideo();  }
-  }, [playing]);
-
-  const seek = useCallback((e) => {
-    if (!playerRef.current || !durationSec) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    playerRef.current.seekTo(ratio * durationSec, true);
-    setProgress(ratio);
-    setCurrentSec(ratio * durationSec);
-  }, [durationSec]);
-
-  const toggleShuffle = useCallback(() => setShuffleOn((s) => !s), []);
-  const cycleRepeat = useCallback(() => {
-    setRepeat((r) => r === REPEAT.OFF ? REPEAT.ALL : r === REPEAT.ALL ? REPEAT.ONE : REPEAT.OFF);
-  }, []);
-
-  // ── Add custom YouTube URL ────────────────────────────────────────────────
-  const addCustomTrack = useCallback(() => {
-    setCustomErr("");
-    const id = extractYTId(customUrl.trim());
-    if (!id) { setCustomErr("Paste a valid YouTube URL or 11-char video ID"); return; }
-    setLibrary((prev) => {
-      if (prev.find((t) => t.id === id)) {
-        const libIdx = prev.findIndex((t) => t.id === id);
-        goToLibraryIndex(libIdx, true);
-        return prev;
-      }
-      const newTrack = { id, title: "Custom Track", artist: "YouTube", genre: "Custom", custom: true };
-      const next = [...prev, newTrack];
-      goToLibraryIndex(next.length - 1, true);
-      return next;
-    });
-    setCustomUrl("");
-  }, [customUrl, goToLibraryIndex]);
-
-  // ── Derived ───────────────────────────────────────────────────────────────
-  const isBroken  = brokenIds.has(track.id);
-  const accentColor = track.genre === "Lo-Fi" ? "#39FF14"
-    : track.genre === "Cyberpunk" ? "#FF003C"
-    : track.genre === "Ambient"   ? "#c084fc"
-    : "#00F0FF";
-
-  const repeatIcon = repeat === REPEAT.ONE ? "fa-repeat" : "fa-repeat";
-  const repeatLabel = repeat === REPEAT.OFF ? "off" : repeat === REPEAT.ONE ? "1" : "all";
-
-  // ── Pill button ───────────────────────────────────────────────────────────
-  const Pill = ({ label, active, onClick }) => (
-    <motion.button
-      onClick={onClick}
-      whileTap={{ scale: 0.92 }}
-      className={`px-3 py-1 rounded-full text-[11px] font-mono font-semibold border transition-all duration-200 ${
-        active
-          ? "bg-[#00F0FF]/15 border-[#00F0FF]/50 text-[#00F0FF]"
-          : "bg-white/[0.03] border-white/10 text-slate-400 hover:border-white/25"
-      }`}
-    >
-      {label}
+  const ticket=++playAttempt.current;
+  setState(s=>({...s,starting:true,message:""}));
+  try{await r.player.play();}
+  catch{if(resource.current===r&&r.confirmed()&&ticket===playAttempt.current)setState(s=>({...s,starting:false,playing:false,buffering:false,message:"Playback did not start. Press Play to retry."}));}
+ };
+ const seek=e=>{
+  const r=usable(),n=Number(e.target.value);if(!r||!Number.isFinite(n))return;
+  const duration=audioDuration(r.player);if(duration===null)return;
+  try{r.player.currentTime=Math.max(0,Math.min(duration,n));setState(s=>({...s,time:audioTime(r.player,duration)}));}catch{setState(s=>({...s,message:"Seek unavailable for this file."}));}
+ };
+ const volume=e=>{
+  const r=usable(),n=Number(e.target.value);if(!r||!Number.isFinite(n))return;
+  try{const wanted=Math.max(0,Math.min(1,n/100));r.player.volume=wanted;setState(s=>({...s,volume:r.player.volume,message:Math.abs(wanted-r.player.volume)>.005?"Browser volume unchanged; use your device controls.":""}));}
+  catch{setState(s=>({...s,message:"Use your device volume controls."}));}
+ };
+ const repeat=()=>{
+  const r=usable();if(!r)return;
+  try{r.player.loop=!r.player.loop;setState(s=>({...s,repeat:r.player.loop}));}catch{setState(s=>({...s,message:"Repeat unavailable in this browser."}));}
+ };
+ const ready=state.kind==="ready",active=state.playing||state.starting||state.buffering;
+ return <div className="flex-1 flex flex-col items-center gap-4 min-w-0">
+  <audio ref={ref} data-testid="music-player" preload="metadata" aria-label={"Local audio: "+row.file.name}/>
+  <motion.div className="relative w-full max-w-[210px] aspect-square rounded-2xl overflow-hidden flex flex-col items-center justify-center border border-white/15" style={{background:"radial-gradient(circle at 65% 25%, #253879, #101c37 54%, #060914 90%)"}}
+   animate={state.playing&&!reduced?{boxShadow:["0 0 0px #00f0ff00","0 0 28px #00f0ff55","0 0 0px #00f0ff00"]}:{boxShadow:"0 0 0px #00f0ff00"}}
+   transition={state.playing&&!reduced?{duration:2.5,repeat:Infinity,ease:"easeInOut"}:{duration:0}}>
+   <i aria-hidden="true" className="fa-solid fa-record-vinyl text-6xl text-cyan-300/65 mb-4"/>
+   <PlayingBars playing={state.playing}/><span className="text-[9px] text-slate-400">Decorative playing indicator</span>
+  </motion.div>
+  <div className="w-full text-center"><h2 className="font-heading font-bold text-sm break-words">{row.file.name}</h2><p className="text-xs text-slate-400">{formatSize(row.file.size)} · Local file</p></div>
+  {state.kind==="loading"&&<p role="status" className="text-xs text-slate-400">Checking local audio metadata…</p>}
+  {state.kind==="error"&&<p role="alert" className="text-xs text-amber-200">{state.message}</p>}
+  {ready&&state.message&&<p role="status" className="text-xs text-amber-200">{state.message}</p>}
+  {ready&&state.buffering&&<p role="status" className="text-xs text-slate-400">Buffering local audio…</p>}
+  <div className="w-full glass rounded-xl border border-white/10 p-3">
+   <div className="flex items-center gap-2"><input type="range" aria-label="Seek audio" min="0" max={state.duration||1} step=".1" value={state.time} disabled={!ready} onChange={seek} className="w-full h-1 accent-cyan-300"/><span className="text-[10px] font-mono tabular-nums shrink-0">{formatAudioTime(ready?state.time:null)} / {formatAudioTime(state.duration)}</span></div>
+   <div className="flex justify-center items-center gap-4 mt-4">
+    <motion.button whileTap={reduced?{}:{scale:.85}} className={control} disabled={!many} aria-label="Previous track" onClick={onPrev}><i aria-hidden="true" className="fa-solid fa-backward-step"/></motion.button>
+    <motion.button whileTap={reduced?{}:{scale:.88}} className="w-11 h-11 bg-cyan-300 text-black rounded-full shadow-lg hover:brightness-110 disabled:opacity-40" data-testid="play-toggle" disabled={!ready} aria-label={active?"Pause audio":"Play audio"} onClick={toggle}>
+     <i aria-hidden="true" className={"fa-solid "+(active?"fa-pause":"fa-play")}/>
     </motion.button>
-  );
-
-  // ─────────────────────────────────────────────────────────────────────────
-  return (
-    <div className="flex flex-col h-full text-white overflow-hidden" data-testid="music-app">
-
-      {/* ── Hidden YT player container ─────────────────────────────────────── */}
-      <div style={{ position: "absolute", left: -9999, top: -9999, width: 1, height: 1, pointerEvents: "none" }}>
-        <div ref={containerRef} id="yt-player-container" />
-      </div>
-
-      {/* ── Main split ─────────────────────────────────────────────────────── */}
-      <div className="flex-1 flex flex-col md:flex-row overflow-hidden min-h-0">
-
-        {/* ── LEFT: Library ─────────────────────────────────────────────────── */}
-        <div className="flex-1 flex flex-col overflow-hidden border-r border-white/10 min-h-0">
-          {/* Header + filters */}
-          <div className="px-4 pt-4 pb-2 space-y-2 flex-shrink-0">
-            <div className="flex items-center justify-between">
-              <div className="mono-label">// Music Library</div>
-              <span className="text-[10px] font-mono text-slate-600">{filtered.length} tracks</span>
-            </div>
-            <div className="relative">
-              <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs" />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search tracks or artists…"
-                className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/10
-                  focus:border-[#00F0FF]/40 focus:outline-none text-xs font-mono text-slate-200
-                  placeholder-slate-600 transition-colors"
-              />
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {GENRES.map((g) => <Pill key={g} label={g} active={genre === g} onClick={() => setGenre(g)} />)}
-            </div>
-          </div>
-
-          {/* Track list */}
-          <div className="flex-1 overflow-y-auto px-4 pb-4 space-y-0.5">
-            {filtered.length === 0 && (
-              <div className="text-center text-slate-600 text-sm py-12">No tracks found</div>
-            )}
-            <AnimatePresence initial={false}>
-              {filtered.map((t) => {
-                const libIdx  = library.indexOf(t);
-                const isActive = libIdx === trackIdx;
-                const isBad   = brokenIds.has(t.id);
-
-                return (
-                  <motion.button
-                    key={t.id}
-                    layout
-                    initial={{ opacity: 0, x: -8 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.15 }}
-                    onClick={() => goToLibraryIndex(libIdx, true)}
-                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left transition-all duration-150 group ${
-                      isActive
-                        ? "bg-[#00F0FF]/10 border border-[#00F0FF]/25"
-                        : "hover:bg-white/[0.04] border border-transparent"
-                    } ${isBad ? "opacity-50" : ""}`}
-                  >
-                    {/* Thumbnail */}
-                    <div className="relative flex-shrink-0 w-10 h-10 rounded-lg overflow-hidden bg-slate-800">
-                      {/* Placeholder — rendered first so img paints on top in DOM order */}
-                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                        <i className={`fa-solid ${isBad ? "fa-triangle-exclamation" : "fa-music"} text-xs ${isBad ? "text-yellow-400/50" : "text-slate-600/40"}`} />
-                      </div>
-                      <img
-                        src={thumb(t.id)}
-                        alt=""
-                        className="absolute inset-0 w-full h-full object-cover"
-                        style={{ display: isBad ? "none" : undefined }}
-                        onError={(e) => { e.target.style.display = "none"; }}
-                      />
-                      {isActive && (
-                        <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
-                          {loading
-                            ? <i className="fa-solid fa-circle-notch fa-spin text-[#00F0FF] text-xs" />
-                            : <Waveform active={playing} />
-                          }
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Title / artist */}
-                    <div className="flex-1 min-w-0">
-                      <div className={`text-sm font-medium truncate flex items-center gap-1.5 ${isActive ? "text-[#00F0FF]" : "text-slate-100"}`}>
-                        {t.title}
-                        {t.live && (
-                          <span className="flex-shrink-0 text-[9px] px-1.5 py-0.5 rounded-full bg-red-500/20 border border-red-500/30 text-red-400 font-mono">
-                            LIVE
-                          </span>
-                        )}
-                        {isBad && (
-                          <span className="flex-shrink-0 text-[9px] px-1.5 py-0.5 rounded-full bg-yellow-500/20 border border-yellow-500/30 text-yellow-400 font-mono">
-                            unavailable
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-slate-500 truncate">{t.artist}</div>
-                    </div>
-
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.04] text-slate-600 flex-shrink-0">
-                      {t.genre}
-                    </span>
-                  </motion.button>
-                );
-              })}
-            </AnimatePresence>
-          </div>
-
-          {/* Add custom URL */}
-          <div className="px-4 pb-3 flex-shrink-0 border-t border-white/[0.06] pt-3">
-            <div className="mono-label mb-1.5">// Add YouTube URL</div>
-            <div className="flex gap-2">
-              <input
-                value={customUrl}
-                onChange={(e) => { setCustomUrl(e.target.value); setCustomErr(""); }}
-                onKeyDown={(e) => e.key === "Enter" && addCustomTrack()}
-                placeholder="youtube.com/watch?v=… or video ID"
-                className="flex-1 px-3 py-1.5 rounded-lg bg-white/[0.04] border border-white/10
-                  focus:border-[#00F0FF]/40 focus:outline-none text-xs font-mono text-slate-200
-                  placeholder-slate-600 transition-colors"
-              />
-              <motion.button
-                whileTap={{ scale: 0.92 }}
-                onClick={addCustomTrack}
-                className="px-3 py-1.5 rounded-lg bg-[#00F0FF]/15 border border-[#00F0FF]/35
-                  text-[#00F0FF] text-xs font-mono hover:bg-[#00F0FF]/25 transition-colors"
-              >
-                Add
-              </motion.button>
-            </div>
-            {customErr && <div className="text-red-400 text-[10px] mt-1 font-mono">{customErr}</div>}
-          </div>
-        </div>
-
-        {/* ── RIGHT: Now Playing ─────────────────────────────────────────────── */}
-        <div className="w-full md:w-72 flex flex-col flex-shrink-0">
-          <div className="flex-1 flex flex-col items-center justify-center p-6 gap-4">
-
-            {/* Album art */}
-            <motion.div
-              key={track.id}
-              initial={{ scale: 0.88, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ type: "spring", stiffness: 260, damping: 22 }}
-              className="relative rounded-2xl overflow-hidden shadow-2xl flex-shrink-0"
-              style={{ width: 180, height: 180 }}
-            >
-              <img
-                src={thumb(track.id)}
-                alt={track.title}
-                className="w-full h-full object-cover"
-                style={{ display: isBroken ? "none" : undefined }}
-                onError={(e) => {
-                  e.target.style.display = "none";
-                  e.target.parentElement.style.background = "#0a0a12";
-                }}
-              />
-
-              {/* Playing glow ring */}
-              {playing && !isBroken && (
-                <motion.div
-                  className="absolute inset-0 rounded-2xl"
-                  animate={{ boxShadow: [`0 0 0px ${accentColor}`, `0 0 28px ${accentColor}55`, `0 0 0px ${accentColor}`] }}
-                  transition={{ duration: 2.5, repeat: Infinity, ease: "easeInOut" }}
-                />
-              )}
-
-              <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent" />
-
-              {/* Center state: loading / waveform / error */}
-              <div className="absolute inset-0 flex items-center justify-center">
-                {loading && !isBroken ? (
-                  <i className="fa-solid fa-circle-notch fa-spin text-white/60 text-xl" />
-                ) : isBroken ? (
-                  <i className="fa-solid fa-circle-exclamation text-yellow-400 text-xl" />
-                ) : (
-                  <div className="opacity-0 group-hover:opacity-100">
-                    <Waveform active={playing} color={accentColor} />
-                  </div>
-                )}
-              </div>
-
-              <div className="absolute bottom-2 left-0 right-0 flex justify-center">
-                {!loading && !isBroken && <Waveform active={playing} color={accentColor} />}
-              </div>
-
-              {/* LIVE badge */}
-              {track.live && (
-                <div className="absolute top-2 left-2 flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-red-500/80 text-white text-[9px] font-mono">
-                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                  LIVE
-                </div>
-              )}
-            </motion.div>
-
-            {/* Track info */}
-            <div className="text-center w-full px-2">
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={track.id}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.2 }}
-                >
-                  <div className="font-heading text-base font-bold text-white line-clamp-1">{track.title}</div>
-                  <div className="text-xs text-slate-400 mt-0.5">{track.artist}</div>
-                  <div className="text-[10px] font-mono mt-1" style={{ color: `${accentColor}99` }}>{track.genre}</div>
-                </motion.div>
-              </AnimatePresence>
-
-              {/* Auto-skip countdown */}
-              <AnimatePresence>
-                {skipTimer !== null && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0 }}
-                    className="mt-2 text-[10px] font-mono text-yellow-400 flex items-center justify-center gap-1.5"
-                  >
-                    <i className="fa-solid fa-triangle-exclamation text-[9px]" />
-                    Track unavailable — skipping in {skipTimer}s
-                    <button
-                      onClick={() => { clearTimeout(skipRef.current); setSkipTimerState(null); }}
-                      className="underline opacity-60 hover:opacity-100"
-                    >
-                      cancel
-                    </button>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-
-            {/* Volume */}
-            <div className="w-full flex items-center gap-2 px-2">
-              <i className="fa-solid fa-volume-low text-slate-500 text-[10px]" />
-              <input
-                type="range" min={0} max={100} value={volume}
-                onChange={(e) => setVolume(Number(e.target.value))}
-                className="flex-1 h-1 appearance-none rounded-full cursor-pointer"
-                style={{ accentColor }}
-              />
-              <i className="fa-solid fa-volume-high text-slate-500 text-[10px]" />
-              <span className="text-[10px] font-mono text-slate-600 w-6 text-right">{volume}</span>
-            </div>
-
-            {/* Shuffle + Repeat */}
-            <div className="flex items-center gap-2">
-              <motion.button
-                whileTap={{ scale: 0.88 }}
-                onClick={toggleShuffle}
-                title="Shuffle"
-                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-mono border transition-all ${
-                  shuffleOn
-                    ? "bg-[#00F0FF]/15 border-[#00F0FF]/40 text-[#00F0FF]"
-                    : "bg-white/[0.04] border-white/10 text-slate-500 hover:text-slate-300"
-                }`}
-              >
-                <i className="fa-solid fa-shuffle text-[10px]" />
-                {shuffleOn ? "on" : "off"}
-              </motion.button>
-
-              <motion.button
-                whileTap={{ scale: 0.88 }}
-                onClick={cycleRepeat}
-                title={`Repeat: ${repeat}`}
-                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-mono border transition-all ${
-                  repeat !== REPEAT.OFF
-                    ? "bg-[#00F0FF]/15 border-[#00F0FF]/40 text-[#00F0FF]"
-                    : "bg-white/[0.04] border-white/10 text-slate-500 hover:text-slate-300"
-                }`}
-              >
-                <i className={`fa-solid ${repeatIcon} text-[10px]`} />
-                {repeatLabel}
-              </motion.button>
-
-              <a
-                href={`https://youtube.com/watch?v=${track.id}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="Open on YouTube"
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-mono border border-white/10 bg-white/[0.04] text-slate-500 hover:text-[#FF0000] transition-colors"
-              >
-                <i className="fa-brands fa-youtube text-[10px]" />
-              </a>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ── Player bar ─────────────────────────────────────────────────────── */}
-      <div className="flex-shrink-0 border-t border-white/10 glass px-4 py-3">
-        {/* Progress bar — hidden for live streams */}
-        {!track.live && (
-          <div
-            className="w-full h-1 bg-white/10 rounded-full mb-3 cursor-pointer group relative"
-            onClick={seek}
-          >
-            <div
-              className="h-full rounded-full relative transition-all"
-              style={{ width: `${progress * 100}%`, backgroundColor: accentColor }}
-            >
-              <div
-                className="absolute right-0 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full opacity-0 group-hover:opacity-100 transition-opacity"
-                style={{ backgroundColor: accentColor, boxShadow: `0 0 6px ${accentColor}` }}
-              />
-            </div>
-          </div>
-        )}
-
-        <div className="flex items-center gap-3">
-          {/* Thumbnail */}
-          <div className="relative flex-shrink-0 w-9 h-9 rounded-lg overflow-hidden bg-slate-800">
-            <img
-              src={thumb(track.id)}
-              alt=""
-              className="w-full h-full object-cover"
-              onError={(e) => { e.target.style.display = "none"; }}
-            />
-            {loading && (
-              <div className="absolute inset-0 bg-black/60 flex items-center justify-center">
-                <i className="fa-solid fa-circle-notch fa-spin text-[8px] text-white/60" />
-              </div>
-            )}
-          </div>
-
-          {/* Title */}
-          <div className="flex-1 min-w-0">
-            <div className="text-sm font-medium truncate flex items-center gap-1.5">
-              {track.title}
-              {track.live && (
-                <span className="text-[9px] px-1 py-0.5 rounded-full bg-red-500/20 border border-red-500/30 text-red-400 font-mono flex-shrink-0">
-                  ● LIVE
-                </span>
-              )}
-            </div>
-            <div className="text-[11px] text-slate-500 truncate">{track.artist}</div>
-          </div>
-
-          {/* Time — hidden for live streams */}
-          {!track.live && (
-            <div className="text-[10px] font-mono text-slate-500 flex-shrink-0 tabular-nums">
-              {fmt(currentSec)} / {fmt(durationSec)}
-            </div>
-          )}
-
-          {/* Controls */}
-          <div className="flex items-center gap-1.5 flex-shrink-0">
-            <motion.button
-              whileTap={{ scale: 0.85 }}
-              onClick={goPrev}
-              className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-white/10 transition text-slate-300"
-            >
-              <i className="fa-solid fa-backward-step text-sm" />
-            </motion.button>
-
-            <motion.button
-              data-testid="play-toggle"
-              whileTap={{ scale: 0.88 }}
-              onClick={togglePlay}
-              disabled={isBroken}
-              className="w-10 h-10 rounded-full flex items-center justify-center shadow-lg hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed"
-              style={{ backgroundColor: accentColor, boxShadow: `0 0 16px ${accentColor}55` }}
-            >
-              {loading
-                ? <i className="fa-solid fa-circle-notch fa-spin text-black text-sm" />
-                : <i className={`fa-solid ${playing ? "fa-pause" : "fa-play"} text-black text-sm`} />
-              }
-            </motion.button>
-
-            <motion.button
-              whileTap={{ scale: 0.85 }}
-              onClick={goNext}
-              className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-white/10 transition text-slate-300"
-            >
-              <i className="fa-solid fa-forward-step text-sm" />
-            </motion.button>
-          </div>
-        </div>
-
-        {/* API loading / disclaimer */}
-        {!apiReady ? (
-          <div className="text-center text-[10px] font-mono text-slate-600 mt-2 animate-pulse">
-            Loading music player…
-          </div>
-        ) : (
-          <div className="flex items-center justify-center gap-1.5 mt-2">
-            <i className="fa-brands fa-youtube text-[#FF0000]/50 text-[10px]" />
-            <span className="text-[10px] font-mono text-slate-600">
-              Streams via YouTube · add any track with the URL box ·{" "}
-              <a
-                href="https://music.youtube.com/premium"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[#00F0FF]/40 hover:text-[#00F0FF]/70 underline transition-colors"
-              >
-                go ad-free with Premium
-              </a>
-            </span>
-          </div>
-        )}
-      </div>
-    </div>
-  );
+    <motion.button whileTap={reduced?{}:{scale:.85}} className={control} disabled={!many} aria-label="Next track" onClick={onNext}><i aria-hidden="true" className="fa-solid fa-forward-step"/></motion.button>
+   </div>
+   <div className="flex items-center gap-2 mt-3"><i aria-hidden="true" className="fa-solid fa-volume-low text-slate-500 text-xs"/><input type="range" aria-label="Audio volume" min="0" max="100" value={Math.round(state.volume*100)} disabled={!ready} onChange={volume} className="flex-1 h-1 accent-cyan-300"/><span className="text-xs text-slate-400">{Math.round(state.volume*100)}%</span></div>
+   <div className="flex justify-center gap-2 mt-3"><button className={control} aria-pressed={shuffle} onClick={toggleShuffle} disabled={!many}><i aria-hidden="true" className="fa-solid fa-shuffle"/>Shuffle next</button><button className={control} aria-pressed={state.repeat} onClick={repeat} disabled={!ready}><i aria-hidden="true" className="fa-solid fa-repeat"/>Repeat track</button></div>
+   <p className="text-center text-[10px] text-slate-500 mt-2">Previous/next opens a track paused. Repeat plays this track again only if enabled.</p>
+  </div>
+ </div>;
 }
