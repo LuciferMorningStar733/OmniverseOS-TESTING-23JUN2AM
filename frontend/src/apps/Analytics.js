@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useCallback, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { analyticsActivity, workspaceHealth } from "../lib/api";
+import { useScopedWorkspaceRead } from "../lib/useScopedWorkspaceRead";
 import { normalizeActivity, normalizeHealth, activityTrend, activityShares, activityHeatmap, sumAvailable } from "../lib/workspaceTelemetry";
 import {
   AreaChart, Area, BarChart, Bar, LineChart, Line,
@@ -155,23 +156,14 @@ const TABS = [
 ];
 
 export default function Analytics() {
-  const [snapshot, setSnapshot] = useState(null);
-  const [health, setHealth] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshVersion, setRefreshVersion] = useState(0);
   const [tab, setTab] = useState("overview");
-
-  useEffect(() => {
-    let active=true;
-    setLoading(true);
-    Promise.allSettled([Promise.resolve().then(analyticsActivity),Promise.resolve().then(workspaceHealth)]).then(([activityRes,healthRes])=>{
-      if (!active) return;
-      setSnapshot(activityRes.status==="fulfilled"?normalizeActivity(activityRes.value):null);
-      setHealth(healthRes.status==="fulfilled"?normalizeHealth(healthRes.value):null);
-      setLoading(false);
-    });
-    return ()=>{active=false;};
-  }, [refreshVersion]);
+  const read=useCallback(async(scope,signal)=>{
+    const [activityRes,healthRes]=await Promise.allSettled([analyticsActivity(scope,signal),workspaceHealth(scope,signal)]);
+    return {snapshot:activityRes.status==="fulfilled"?normalizeActivity(activityRes.value):null,
+      health:healthRes.status==="fulfilled"?normalizeHealth(healthRes.value):null};
+  },[]);
+  const {value,status,refresh,scopeVersion}=useScopedWorkspaceRead(read);
+  const snapshot=value?.snapshot??null,health=value?.health??null,loading=status==="loading";
 
   const totals=snapshot?.totals || {};
   const timeline=snapshot?.days.slice(-14) || [];
@@ -188,7 +180,7 @@ export default function Analytics() {
   const activityTotal=snapshot?sumAvailable(timeline.flatMap(row=>[row.notes,row.tasks,row.events,row.memories,row.messages])):null;
 
   return (
-    <div className="flex flex-col h-full text-white overflow-hidden" data-testid="analytics-app"
+    <div key={scopeVersion} className="flex flex-col h-full text-white overflow-hidden" data-testid="analytics-app"
       style={{ background:"linear-gradient(135deg, rgba(0,240,255,0.02) 0%, transparent 60%)" }}>
 
       {/* Header */}
@@ -208,7 +200,7 @@ export default function Analytics() {
         </div>
         <div className="flex flex-wrap items-center gap-2 mt-1 text-[10px] font-mono text-slate-400">
           <span>{snapshot ? "As of "+snapshot.asOf.slice(0,16).replace("T"," ")+" UTC · retained records by creation date" : "No verified activity snapshot"}</span>
-          <button onClick={()=>setRefreshVersion(v=>v+1)} disabled={loading} className="text-cyan-300 px-2 py-1 rounded border border-cyan-500/30">Refresh</button>
+          <button onClick={refresh} disabled={loading} className="text-cyan-300 px-2 py-1 rounded border border-cyan-500/30">Refresh</button>
           {partial && <span>Unavailable or capped history shown as unknown, not zero.</span>}
         </div>
         <div className="flex gap-1 mt-3 overflow-x-auto">
@@ -400,9 +392,9 @@ export default function Analytics() {
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 {[
                   {label:"Backend status",value:health?.status??"Unavailable",icon:"fa-server",color:C.cyan},
-                  {label:"Database",value:health?.db??"Unavailable",sub:health?.isMock===true?"In-memory mock":health?.isMock===false?"Reported durable backend":undefined,icon:"fa-database",color:C.green},
+                  {label:"Database",value:health?.db??"Unavailable",sub:health?.isMock===true?"In-memory mock":health?.isMock===false?"Configured MongoDB; restart durability not checked":undefined,icon:"fa-database",color:C.green},
                   {label:"DB ping",value:health?.latency==null?"Unavailable":health.latency+" ms",icon:"fa-gauge-high",color:C.yellow},
-                  {label:"Rate limiter",value:health?.limiter??"Unavailable",icon:"fa-bolt",color:C.orange},
+                  {label:"Rate limiter",value:health?.limiter??"Unavailable",sub:"Configuration only",icon:"fa-bolt",color:C.orange},
                 ].map((s,i)=><MetricCard key={s.label} {...s} delay={i*0.05}/>)}
               </div>
 

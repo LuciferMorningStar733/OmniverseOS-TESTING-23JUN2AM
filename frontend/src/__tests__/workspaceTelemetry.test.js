@@ -1,6 +1,6 @@
 import {
   METRICS, normalizeActivity, activityTrend, activityShares, activityHeatmap,
-  normalizeHealth, storedCosine, buildNeuralGraph, filterNeuralGraph, canvasPoint, hitNode,
+  normalizeHealth, normalizeWorkspaceHealth, storedCosine, buildNeuralGraph, filterNeuralGraph, canvasPoint, hitNode,
 } from "../lib/workspaceTelemetry";
 
 function snapshot() {
@@ -53,10 +53,14 @@ test("activity shares represent only recorded mix, heatmap aligns real UTC days"
   expect(new Date(cells.find(r=>r.date).date+"T00:00:00Z").getUTCDay()).toBe(cells.findIndex(r=>r.date));
 });
 test("health reads measured ping only and strips global counts and provider fallbacks",()=>{
-  const h=normalizeHealth({status:"healthy",timestamp:"2026-12-30T12:00:00Z",database:{status:"connected",latency_ms:0,collections:{notes:900},is_mock:true},ai_providers:{gemini:{available:true}},rate_limiter:{type:"Memory"}});
-  expect(h).toEqual({status:"healthy",db:"connected",latency:0,time:"2026-12-30T12:00:00.000Z",limiter:"Memory",isMock:true});
-  expect(normalizeHealth({status:"degraded",database:{status:"disconnected",latency_ms:0}}).latency).toBeNull();
+  const h=normalizeHealth({schema:1,scope:"workspace",status:"healthy",timestamp:"2026-12-30T12:00:00Z",database:{status:"connected",latency_ms:0,collections:{notes:900},is_mock:true},ai_providers:{gemini:{available:true}},rate_limiter:{type:"Memory",mode:"configuration_only"}});
+  expect(h).toEqual({status:"degraded",db:"connected",latency:0,time:"2026-12-30T12:00:00.000Z",limiter:"Memory",isMock:true});
+  expect(normalizeHealth({schema:1,scope:"workspace",status:"degraded",database:{status:"disconnected",latency_ms:0}}).latency).toBeNull();
   expect(normalizeHealth({foo:1})).toBeNull();
+  expect(normalizeHealth({status:"healthy",database:{status:"connected"}})).toBeNull();
+  const detail=normalizeWorkspaceHealth({schema:1,scope:"workspace",status:"healthy",database:{status:"connected",is_mock:false,latency_ms:0,collections:{notes:0,tasks:-1,memories:"4"}},ai_providers:{gemini:{available:true},groq:{configured:true,health:"not_checked"}},git_commit:"c16301f"});
+  expect(detail.counts).toEqual({notes:0,tasks:null,memories:null});expect(detail.commit).toBeNull();
+  expect(detail.providers.find(x=>x.key==="gemini").configured).toBeNull();expect(detail.providers.find(x=>x.key==="groq").configured).toBe(true);
 });
 test("stored cosine is measured, handles invalid, zero and mismatching vectors safely",()=>{
   expect(storedCosine([1,0],[1,0])).toBe(1);

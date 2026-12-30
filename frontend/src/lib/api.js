@@ -73,7 +73,9 @@ api.interceptors.response.use(
       const isAuthEndpoint = url.includes("/auth/login") || url.includes("/auth/signup");
       if (!isAuthEndpoint && !_isAuthenticating && !_isLoggingOut) {
         const currentToken = getAuthToken();
-        if (currentToken) {
+        const sent=error?.config?.headers?.get?.("Authorization") ?? error?.config?.headers?.Authorization;
+        // A response for an earlier account must not log out its successor.
+        if (currentToken && sent===`Bearer ${currentToken}`) {
           console.warn("[Auth] 401 Unauthorized detected on protected endpoint:", url);
           // Broadcast event for OSContext to cleanly transition to login without racing
           window.dispatchEvent(new CustomEvent("omniverse:auth-expired"));
@@ -555,9 +557,9 @@ export const crud = (resource) => ({
 });
 
 export const analytics = () => api.get("/analytics/summary").then((r) => r.data);
-export const analyticsActivity = () => api.get("/analytics/activity").then(r => r.data);
+export const analyticsActivity = (scope,signal) => api.get("/analytics/activity", scope===undefined?{}:{expectedAuthScope:scope,signal}).then(r => r.data);
 export const dashboardSnapshot = (dateKey,scope,signal) => api.get("/analytics/dashboard", {params:{date_key:dateKey},expectedAuthScope:scope,signal}).then(r=>r.data);
-export const workspaceHealth = () => api.get("/system/health").then(r => r.data);
+export const workspaceHealth = (scope,signal) => api.get("/system/workspace-health",{expectedAuthScope:scope,signal}).then(r => r.data);
 export const codeStudioApi = {
   propose: (payload, scope, signal) => api.post("/ai/code-proposal",payload,{expectedAuthScope:scope,signal}).then(r=>r.data),
   saveSnapshot: (payload, scope) => api.post("/workspace-files",payload,{expectedAuthScope:scope}).then(r=>r.data),
@@ -774,7 +776,7 @@ export const faceOffApi = {
 
 // ── Cortex Persistent Memory API ──────────────────────────────────────────
 export const memoryApi = {
-  list: () => api.get('/memories').then(r => r.data),
+  list: (scope,signal) => api.get('/memories',scope===undefined?{}:{expectedAuthScope:scope,signal}).then(r => r.data),
   create: (data) => api.post('/memories', data).then(r => r.data),
   update: (id, data) => api.put('/memories/' + id, data).then(r => r.data),
   remove: (id) => api.delete('/memories/' + id).then(r => r.data),

@@ -1,35 +1,37 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { API } from "../lib/api";
+import { motion, AnimatePresence, useReducedMotion, MotionConfig } from "framer-motion";
+import { workspaceHealth } from "../lib/api";
+import { useScopedWorkspaceRead } from "../lib/useScopedWorkspaceRead";
+import { normalizeWorkspaceHealth } from "../lib/workspaceTelemetry";
 
 /* ── Animated counting number ─────────────────────────────── */
 function AnimatedNumber({ value, suffix = "", decimals = 0 }) {
-  const [displayed, setDisplayed] = useState(value ?? 0);
-  const prev = useRef(value ?? 0);
-  useEffect(() => {
-    if (value === null || value === undefined) return;
-    const start = prev.current ?? 0;
-    const end = value;
-    const duration = 600;
-    const startTime = performance.now();
-    const raf = (ts) => {
-      const progress = Math.min((ts - startTime) / duration, 1);
-      const ease = 1 - Math.pow(1 - progress, 3);
-      setDisplayed(start + (end - start) * ease);
-      if (progress < 1) requestAnimationFrame(raf);
-      else { setDisplayed(end); prev.current = end; }
+  const valid=typeof value==="number"&&Number.isFinite(value)&&value>=0;
+  const reduced=useReducedMotion();
+  const [displayed,setDisplayed]=useState(null),previous=useRef(null);
+  useEffect(()=>{
+    if(!valid){previous.current=null;setDisplayed(null);return;}
+    const start=previous.current;
+    if(reduced||start===null||value===0||start===value){previous.current=value;setDisplayed(value);return;}
+    let origin=null,frame=0,stopped=false;
+    const tick=ts=>{
+      if(stopped)return;if(origin===null)origin=ts;
+      const progress=Math.min(1,Math.max(0,(ts-origin)/600));
+      const next=start+(value-start)*(1-Math.pow(1-progress,3));
+      previous.current=next;setDisplayed(next);
+      if(progress<1)frame=requestAnimationFrame(tick);
     };
-    requestAnimationFrame(raf);
-  }, [value]);
-  const formatted = typeof displayed === "number"
-    ? decimals > 0 ? displayed.toFixed(decimals) : Math.round(displayed)
-    : "--";
-  return <span>{formatted}{suffix}</span>;
+    frame=requestAnimationFrame(tick);
+    return()=>{stopped=true;cancelAnimationFrame(frame);};
+  },[valid,value,reduced]);
+  if(!valid)return <span>Unknown</span>;
+  const shown=value===0||reduced?value:displayed??value;
+  return <span>{decimals>0?shown.toFixed(decimals):Math.round(shown)}{suffix}</span>;
 }
 
 /* ── Latency color helper ───────────────────────────────────── */
 function latencyColor(ms) {
-  if (!ms) return "#94A3B8";
+  if (ms===null || ms===undefined) return "#94A3B8";
   if (ms < 20) return "#39FF14";
   if (ms < 100) return "#F59E0B";
   return "#FF003C";
@@ -51,13 +53,14 @@ function HealthCard({ i, children }) {
   );
 }
 
-function StatusOrb({ healthy }) {
-  const color = healthy ? "#39FF14" : "#F59E0B";
+function StatusOrb({ healthy, unknown }) {
+  const reduced=useReducedMotion();
+  const color = healthy ? "#39FF14" : unknown?"#94A3B8":"#F59E0B";
   return (
     <span className="relative flex items-center justify-center" style={{ width: 10, height: 10 }}>
       <motion.span
-        animate={{ scale: [1, 1.9, 1], opacity: [0.5, 0, 0.5] }}
-        transition={{ duration: 1.4, repeat: Infinity, ease: "easeInOut" }}
+        animate={reduced||unknown?{scale:1,opacity:0}:{ scale: [1, 1.9, 1], opacity: [0.5, 0, 0.5] }}
+        transition={reduced||unknown?{}:{ duration: 1.4, repeat: Infinity, ease: "easeInOut" }}
         style={{ position: "absolute", inset: 0, borderRadius: "50%", background: color }}
       />
       <span style={{ width: 8, height: 8, borderRadius: "50%", background: color, position: "relative", zIndex: 1 }} />
@@ -66,38 +69,14 @@ function StatusOrb({ healthy }) {
 }
 
 export function SystemHealth() {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [lastRefreshed, setLastRefreshed] = useState(null);
-
-  const fetchHealth = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`${API}/system/health`);
-      if (!res.ok) throw new Error(`HTTP error ${res.status}`);
-      const json = await res.json();
-      setData(json);
-      setLastRefreshed(new Date().toLocaleTimeString());
-    } catch (err) {
-      setError(err.message || "Failed to fetch system telemetry");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchHealth();
-    const interval = setInterval(fetchHealth, 15000);
-    return () => clearInterval(interval);
-  }, [fetchHealth]);
-
-  const isHealthy = data?.status === "healthy";
-  const latency = data?.database?.latency_ms ?? null;
+  const read=useCallback(async(scope,signal)=>normalizeWorkspaceHealth(await workspaceHealth(scope,signal)),[]);
+  const {value:data,status,refresh:fetchHealth,scopeVersion}=useScopedWorkspaceRead(read,15000);
+  const reduced=useReducedMotion(),loading=status==="loading",error=status==="unavailable";
+  const isHealthy=data?.status==="healthy",latency=data?.latency??null;
+  const label=data?(data.isMock===true?(data.db==="connected"?"Mock database":"Mock database · disconnected"):isHealthy?"Ping reachable":"Degraded"):loading?"Connecting…":"Unavailable";
 
   return (
-    <div className="h-full w-full text-slate-100 overflow-y-auto font-sans flex flex-col gap-4"
+    <MotionConfig reducedMotion="user"><div key={scopeVersion} className="h-full w-full text-slate-100 overflow-y-auto font-sans flex flex-col gap-4"
       style={{ background: "#060810", padding: "20px 20px 32px" }}>
 
       {/* Header */}
@@ -120,7 +99,7 @@ export function SystemHealth() {
           </motion.div>
           <div>
             <h2 className="text-lg font-semibold tracking-wide text-white" style={{ letterSpacing: "-0.01em" }}>System Telemetry</h2>
-            <p className="text-xs font-mono text-slate-500">OmniverseOS Diagnostics Engine</p>
+            <p className="text-xs font-mono text-slate-500">OmniverseOS Diagnostics · database ping and configuration only</p>
           </div>
         </div>
 
@@ -136,8 +115,8 @@ export function SystemHealth() {
           >
             <motion.i
               className="fa-solid fa-rotate"
-              animate={loading ? { rotate: 360 } : { rotate: 0 }}
-              transition={loading ? { repeat: Infinity, duration: 0.8, ease: "linear" } : {}}
+              animate={loading&&!reduced ? { rotate: 360 } : { rotate: 0 }}
+              transition={loading&&!reduced ? { repeat: Infinity, duration: 0.8, ease: "linear" } : {}}
             />
             <span>Refresh</span>
           </motion.button>
@@ -151,8 +130,8 @@ export function SystemHealth() {
               ? { background: "rgba(57,255,20,0.08)", border: "1px solid rgba(57,255,20,0.28)", color: "#39FF14" }
               : { background: "rgba(245,158,11,0.08)", border: "1px solid rgba(245,158,11,0.28)", color: "#F59E0B" }}
           >
-            <StatusOrb healthy={isHealthy} />
-            <span className="uppercase font-bold tracking-wider">{data?.status || "Connecting…"}</span>
+            <StatusOrb healthy={isHealthy} unknown={!data} />
+            <span role="status" className="uppercase font-bold tracking-wider">{label}</span>
           </motion.div>
         </div>
       </motion.div>
@@ -168,7 +147,7 @@ export function SystemHealth() {
             style={{ background: "rgba(255,0,60,0.08)", border: "1px solid rgba(255,0,60,0.20)" }}
           >
             <i className="fa-solid fa-circle-exclamation text-sm" />
-            <span>{error}</span>
+            <span role="alert">Workspace telemetry unavailable. Refresh to try again.</span>
           </motion.div>
         )}
       </AnimatePresence>
@@ -177,7 +156,7 @@ export function SystemHealth() {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         <HealthCard i={0}>
           <div className="flex items-center justify-between text-xs font-mono text-slate-400">
-            <span>Database · MongoDB</span>
+            <span>Database ping</span>
             <i className="fa-solid fa-database" style={{ color: "#00F0FF" }} />
           </div>
           <div className="text-2xl font-mono font-bold" style={{ color: latencyColor(latency), letterSpacing: "-0.03em" }}>
@@ -185,12 +164,13 @@ export function SystemHealth() {
           </div>
           <div className="text-[11px] font-mono text-slate-400 flex items-center gap-2">
             <span>Status:</span>
-            <motion.span key={data?.database?.status} initial={{ opacity: 0, x: -4 }} animate={{ opacity: 1, x: 0 }}
+            <motion.span key={data?.db} initial={{ opacity: 0, x: -4 }} animate={{ opacity: 1, x: 0 }}
               transition={{ type: "spring", stiffness: 480, damping: 24 }}
               style={{ color: isHealthy ? "#39FF14" : "#F59E0B" }}>
-              {data?.database?.status || "Unknown"}
+              {data?.db || "Unknown"}
             </motion.span>
           </div>
+          <span className="text-[10px] font-mono text-slate-500">{data?.isMock===true?"In-memory mock · not persistent":data?.isMock===false?"MongoDB configured · restart durability not checked":"Database configuration unknown"}</span>
         </HealthCard>
 
         <HealthCard i={1}>
@@ -199,29 +179,29 @@ export function SystemHealth() {
             <i className="fa-solid fa-shield-halved" style={{ color: "#00F0FF" }} />
           </div>
           <div className="text-xl font-mono font-bold text-[#00F0FF]" style={{ letterSpacing: "-0.02em" }}>
-            {data?.rate_limiter?.type || "--"}
+            {data?.limiter || "Unknown"}
           </div>
           <div className="text-[11px] font-mono text-slate-400 flex items-center gap-2">
-            <span>Mode:</span><span className="text-slate-200">{data?.rate_limiter?.mode || "Active"}</span>
+            <span>Configuration only · enforcement not checked</span>
           </div>
         </HealthCard>
 
         <HealthCard i={2}>
           <div className="flex items-center justify-between text-xs font-mono text-slate-400">
-            <span>Indexed Records</span>
+            <span>Workspace records</span>
             <i className="fa-solid fa-folder-tree" style={{ color: "#00F0FF" }} />
           </div>
           <div className="flex items-center gap-5 mt-1">
             {[
-              { label: "Notes",    val: data?.database?.collections?.notes,    color: "#F59E0B" },
-              { label: "Tasks",    val: data?.database?.collections?.tasks,    color: "#39FF14" },
-              { label: "Memories", val: data?.database?.collections?.memories, color: "#00F0FF" },
+              { label: "Notes",    val: data?.counts?.notes,    color: "#F59E0B" },
+              { label: "Tasks",    val: data?.counts?.tasks,    color: "#39FF14" },
+              { label: "Memories", val: data?.counts?.memories, color: "#00F0FF" },
             ].map(({ label, val, color }, idx) => (
               <motion.div key={label} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }}
                 transition={{ type: "spring", stiffness: 440, damping: 26, delay: 0.15 + idx * 0.04 }}>
                 <span className="text-slate-400 block text-[10px] font-mono">{label}</span>
                 <span className="font-bold text-lg font-mono" style={{ color, letterSpacing: "-0.03em" }}>
-                  <AnimatedNumber value={val ?? 0} />
+                  <AnimatedNumber value={val??null} />
                 </span>
               </motion.div>
             ))}
@@ -239,11 +219,11 @@ export function SystemHealth() {
       >
         <h3 className="text-xs font-mono uppercase tracking-wider text-slate-400 flex items-center gap-2">
           <i className="fa-solid fa-microchip" style={{ color: "#00F0FF" }} />
-          <span>AI Provider Cluster</span>
+          <span>AI Provider Configuration · health not checked</span>
         </h3>
         <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
-          {data?.ai_providers
-            ? Object.entries(data.ai_providers).map(([key, prov], idx) => (
+          {data?.providers
+            ? data.providers.map(({key,configured}, idx) => (
               <motion.div key={key}
                 initial={{ opacity: 0, scale: 0.85 }}
                 animate={{ opacity: 1, scale: 1 }}
@@ -254,14 +234,14 @@ export function SystemHealth() {
               >
                 <div>
                   <div className="text-xs font-mono font-bold text-white capitalize">{key}</div>
-                  <div className="text-[10px] font-mono text-slate-500">{prov.display || key}</div>
+                  <div className="text-[10px] font-mono text-slate-500">{configured===null?"Unknown":configured?"Configured":"Not configured"}</div>
                 </div>
                 <motion.span
-                  animate={prov.available ? { scale: [1, 1.35, 1] } : {}}
-                  transition={{ duration: 1.4, repeat: prov.available ? Infinity : 0, ease: "easeInOut" }}
+                  animate={configured===true&&!reduced ? { scale: [1, 1.35, 1] } : {}}
+                  transition={{ duration: 1.4, repeat: configured===true&&!reduced ? Infinity : 0, ease: "easeInOut" }}
                   style={{ display: "inline-block", width: 10, height: 10, borderRadius: "50%",
-                    background: prov.available ? "#39FF14" : "#FF003C",
-                    boxShadow: prov.available ? "0 0 8px #39FF14" : "0 0 8px #FF003C" }}
+                    background: configured===true ? "#00F0FF" : "#64748B",
+                    boxShadow: configured===true ? "0 0 8px #00F0FF" : "none" }}
                 />
               </motion.div>
             ))
@@ -270,12 +250,12 @@ export function SystemHealth() {
         </div>
       </motion.div>
 
-      {lastRefreshed && (
+      {data?.time && (
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="text-right text-[10px] font-mono text-slate-600">
-          Last updated: {lastRefreshed}
+          Backend sample: {new Date(data.time).toLocaleTimeString()} · Revision: {data.commit??"Unknown"}
         </motion.div>
       )}
-    </div>
+    </div></MotionConfig>
   );
 }
 

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { memoryApi, workspaceHealth } from "../lib/api";
+import { useScopedWorkspaceRead } from "../lib/useScopedWorkspaceRead";
 import { buildNeuralGraph, filterNeuralGraph, canvasPoint, hitNode } from "../lib/workspaceTelemetry";
 
 /**
@@ -8,42 +9,23 @@ import { buildNeuralGraph, filterNeuralGraph, canvasPoint, hitNode } from "../li
  * in a 3D spatial interactive network with real-time vector similarity beams.
  */
 export default function NeuralMatrix() {
-  const [graph, setGraph] = useState(()=>buildNeuralGraph(null,null));
   const [selectedId, setSelectedId] = useState(null);
   const [filterQuery, setFilterQuery] = useState("");
-  const [loading, setLoading] = useState(true);
-  const requestSeq=useRef(0);
+  // Scoped read only; no relevance query or implied active agents.
+  const read=useCallback(async(scope,signal)=>{
+    const [memoriesRes,healthRes]=await Promise.allSettled([memoryApi.list(scope,signal),workspaceHealth(scope,signal)]);
+    return buildNeuralGraph(memoriesRes.status==="fulfilled"?memoriesRes.value:null,
+      healthRes.status==="fulfilled"?healthRes.value:null);
+  },[]);
+  const {value,scope,status,scopeVersion,refresh:fetchMatrixData}=useScopedWorkspaceRead(read);
+  const empty=useMemo(()=>buildNeuralGraph(null,null),[]),graph=value??empty,loading=status==="loading";
   const {nodes,links}=useMemo(()=>filterNeuralGraph(graph,filterQuery),[graph,filterQuery]);
-  const selectedNode=nodes.find(n=>n.id===selectedId) || null;
-
-  const canvasRef = useRef(null);
-  const animFrameRef = useRef(null);
-  const transformRef = useRef({ x: 0, y: 0, scale: 1 });
-  const dragRef = useRef(null);
-
-  // Read authenticated memory records without incrementing usage counters,
-  // running a relevance query or implying configured agents are active.
-  const fetchMatrixData = useCallback(async () => {
-    const request=++requestSeq.current;
-    setLoading(true);
-    try {
-      const [memoriesRes,healthRes]=await Promise.allSettled([memoryApi.list(),workspaceHealth()]);
-      if (request!==requestSeq.current) return;
-      setGraph(buildNeuralGraph(memoriesRes.status==="fulfilled"?memoriesRes.value:null,
-        healthRes.status==="fulfilled"?healthRes.value:null));
-      setSelectedId(null);
-    } catch {
-      if (request===requestSeq.current) {setGraph(buildNeuralGraph(null,null));setSelectedId(null);}
-    } finally {
-      if (request===requestSeq.current) setLoading(false);
-    }
-  }, []);
-
-  const invalidateRequests=useCallback(()=>{requestSeq.current++;},[]);
-  useEffect(() => {
-    fetchMatrixData();
-    return invalidateRequests;
-  }, [fetchMatrixData,invalidateRequests]);
+  const selectedNode=nodes.find(n=>n.id===selectedId)||null;
+  useEffect(()=>{setSelectedId(null);},[value]);
+  useEffect(()=>{setFilterQuery("");setSelectedId(null);},[scope]);
+  const canvasRef=useRef(null),animFrameRef=useRef(null);
+  const transformRef=useRef({x:0,y:0,scale:1}),dragRef=useRef(null);
+  useEffect(()=>{transformRef.current={x:0,y:0,scale:1};dragRef.current=null;},[scopeVersion]);
 
   // Spatial Canvas Rendering Loop
   useEffect(() => {
@@ -141,7 +123,7 @@ export default function NeuralMatrix() {
       running = false;
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
-  }, [nodes, links, selectedNode]);
+  }, [nodes, links, selectedNode, scopeVersion]);
 
   // Canvas backing pixels and CSS pixels are different. Reverse the
   // same transform used to draw, and treat a short pointer press as a click.
@@ -182,11 +164,11 @@ export default function NeuralMatrix() {
     };
     canvas.addEventListener("wheel",wheel,{passive:false});
     return ()=>canvas.removeEventListener("wheel",wheel);
-  },[]);
+  },[scopeVersion]);
 
 
   return (
-    <div className="relative w-full h-full bg-[#05050A] text-slate-100 flex flex-col overflow-hidden select-none font-sans">
+    <div key={scopeVersion} className="relative w-full h-full bg-[#05050A] text-slate-100 flex flex-col overflow-hidden select-none font-sans">
       {/* Header Toolbar */}
       <div className="flex items-center justify-between px-5 py-3 border-b border-cyan-500/20 bg-zinc-950/80 backdrop-blur-md z-10">
         <div className="flex items-center gap-3">

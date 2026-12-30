@@ -55,14 +55,24 @@ export function activityHeatmap(data) {
 }
 
 export function normalizeHealth(raw) {
-  if (!raw || typeof raw !== "object" || !["healthy","degraded"].includes(raw.status)) return null;
+  // Do not accept a legacy public/global response as a private workspace snapshot.
+  if (!raw || raw.schema!==1 || raw.scope!=="workspace" || !["healthy","degraded"].includes(raw.status)) return null;
   const db = ["connected","disconnected"].includes(raw.database?.status) ? raw.database.status : "unknown";
   const latency = db==="connected" && typeof raw.database?.latency_ms==="number" &&
     Number.isFinite(raw.database.latency_ms) && raw.database.latency_ms>=0 ? raw.database.latency_ms : null;
   const time = typeof raw.timestamp==="string" && Number.isFinite(Date.parse(raw.timestamp)) ? new Date(raw.timestamp).toISOString() : null;
-  const limiter = typeof raw.rate_limiter?.type==="string" ? raw.rate_limiter.type.slice(0,80) : "Unavailable";
-  // Ignore public global collection counts, provider fallback flags and hardcoded git revisions.
-  return {status:raw.status,db,latency,time,limiter,isMock:typeof raw.database?.is_mock==="boolean" ? raw.database.is_mock : null};
+  const limiter = raw.rate_limiter?.mode==="configuration_only"&&["Redis","Memory"].includes(raw.rate_limiter?.type) ? raw.rate_limiter.type : "Unavailable";
+  const isMock=typeof raw.database?.is_mock==="boolean" ? raw.database.is_mock : null;
+  return {status:raw.status==="healthy"&&db==="connected"&&isMock===false?"healthy":"degraded",db,latency,time,limiter,isMock};
+}
+export const HEALTH_PROVIDERS=["gemini","deepseek","groq","cerebras","openrouter"];
+export function normalizeWorkspaceHealth(raw){
+  const base=normalizeHealth(raw);
+  if(!base)return null;
+  const counts=Object.fromEntries(["notes","tasks","memories"].map(k=>[k,base.db==="connected"?count(raw.database?.collections?.[k]):null]));
+  const providers=HEALTH_PROVIDERS.map(key=>({key,configured:typeof raw.ai_providers?.[key]?.configured==="boolean"&&raw.ai_providers[key].health==="not_checked"?raw.ai_providers[key].configured:null}));
+  const commit=typeof raw.git_commit==="string"&&/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(raw.git_commit)?raw.git_commit.slice(0,12):null;
+  return {...base,counts,providers,commit};
 }
 
 const str = (v,fallback="")=>typeof v==="string" && v.trim() ? v.trim() : fallback;

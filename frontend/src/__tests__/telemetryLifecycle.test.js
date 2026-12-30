@@ -2,10 +2,10 @@ import React from "react";
 import {fireEvent,render,screen,waitFor} from "@testing-library/react";
 import Analytics from "../apps/Analytics";
 import NeuralMatrix from "../apps/NeuralMatrix";
-import {analyticsActivity,workspaceHealth,memoryApi} from "../lib/api";
+import {analyticsActivity,workspaceHealth,memoryApi,getAuthToken} from "../lib/api";
 
 jest.mock("../lib/api",()=>({
-  analyticsActivity:jest.fn(),workspaceHealth:jest.fn(),memoryApi:{list:jest.fn(),getRelevant:jest.fn()}
+  analyticsActivity:jest.fn(),workspaceHealth:jest.fn(),getAuthToken:jest.fn(),memoryApi:{list:jest.fn(),getRelevant:jest.fn()}
 }));
 jest.mock("recharts",()=>{
   const R=require("react");
@@ -25,10 +25,10 @@ const makeSnapshot=()=>{
   return {schema:1,timezone:"UTC",as_of:"2026-12-30T12:00:00Z",totals:{notes:4,tasks:3,events:0,memories:0,messages:2},
     sources:Object.fromEntries(metrics.map(key=>[key,"complete"])),days};
 };
-const h={status:"healthy",timestamp:"2026-12-30T12:00:00Z",database:{status:"connected",latency_ms:12.5,collections:{notes:999},is_mock:false},rate_limiter:{type:"Redis"}};
+const h={schema:1,scope:"workspace",status:"healthy",timestamp:"2026-12-30T12:00:00Z",database:{status:"connected",latency_ms:12.5,collections:{notes:999},is_mock:false},rate_limiter:{type:"Redis",mode:"configuration_only"}};
 const mems=[{id:"a",title:"Train plan",content:"Train timetable",embedding:[1,0]},{id:"b",title:"Station",content:"Station address",embedding:[.8,.6]},{id:"c",title:"Recipes",content:"Recipe list"}];
 beforeEach(()=>{
-  jest.clearAllMocks();
+  jest.clearAllMocks();getAuthToken.mockReturnValue("fixture-A");
   window.matchMedia=query=>({matches:false,media:query,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){}});
   analyticsActivity.mockResolvedValue(makeSnapshot());
   workspaceHealth.mockResolvedValue(h);
@@ -119,4 +119,23 @@ test("StrictMode rerun ignores older asynchronous memory and analytics snapshots
   expect(screen.queryByRole("button",{name:"OLD MEMORY"})).not.toBeInTheDocument();
   const timeline=screen.getAllByTestId("chart-data").map(x=>JSON.parse(x.dataset.series)).find(x=>x.length===14);
   expect(timeline.at(-1).notes).toBe(4);
+});
+test("Analytics and Neural Matrix discard previous account results and requests on switch",async()=>{
+ let oldActivity,oldMemory;
+ analyticsActivity.mockImplementationOnce(()=>new Promise(r=>oldActivity=r)).mockResolvedValueOnce(makeSnapshot());
+ memoryApi.list.mockImplementationOnce(()=>new Promise(r=>oldMemory=r)).mockResolvedValueOnce([{id:"fresh",title:"Fresh account memory"}]);
+ render(<><Analytics/><NeuralMatrix/></>);await waitFor(()=>expect(analyticsActivity).toHaveBeenCalledTimes(1));
+ const oldSignals=[analyticsActivity.mock.calls[0][1],memoryApi.list.mock.calls[0][1]];
+ const {act}=await import("@testing-library/react");
+ act(()=>{getAuthToken.mockReturnValue("fixture-B");window.dispatchEvent(new Event("omniverse:auth-changed"));});
+ await screen.findByRole("button",{name:"Fresh account memory"});await screen.findByText("RECORDED");
+ expect(oldSignals.every(s=>s.aborted)).toBe(true);expect(analyticsActivity.mock.calls[1][0]).toBe("fixture-B");expect(memoryApi.list.mock.calls[1][0]).toBe("fixture-B");
+ const obsolete=makeSnapshot();obsolete.days[111].notes=999;
+ await act(async()=>{oldActivity(obsolete);oldMemory([{id:"old",title:"Old account memory"}]);});
+ expect(screen.queryByRole("button",{name:"Old account memory"})).not.toBeInTheDocument();
+ const timeline=screen.getAllByTestId("chart-data").map(x=>JSON.parse(x.dataset.series)).find(x=>x.length===14);
+ expect(timeline.at(-1).notes).toBe(4);
+ act(()=>{getAuthToken.mockReturnValue(null);window.dispatchEvent(new Event("storage"));});
+ expect(screen.queryByRole("button",{name:"Fresh account memory"})).not.toBeInTheDocument();
+ expect(screen.getByText("UNAVAILABLE")).toBeInTheDocument();
 });
