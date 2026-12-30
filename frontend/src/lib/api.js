@@ -721,6 +721,24 @@ export const ttsApi = {
   },
 };
 
+// Account-bound, read-only decision analysis and existing private history.
+export const adversaryApi = {
+  analyse: (body, scope, signal) => api.post("/ai/decision-critique", body,
+    { expectedAuthScope: scope, signal, timeout: 60_000 }).then(r => r.data),
+  list: (scope, signal) => api.get("/ai/sessions", { params: { app_type: "adversary" },
+    expectedAuthScope: scope, signal }).then(r => r.data),
+  create: (title, scope, signal) => api.post("/ai/sessions", { app_type: "adversary", title },
+    { expectedAuthScope: scope, signal }).then(r => r.data),
+  save: (id, messages, scope, signal) => api.post(`/ai/sessions/${encodeURIComponent(id)}/messages`,
+    { messages }, { expectedAuthScope: scope, signal }).then(r => r.data),
+  load: (id, scope, signal) => api.get(`/ai/chat/history/${encodeURIComponent(id)}`,
+    { expectedAuthScope: scope, signal }).then(r => r.data),
+  rename: (id, title, scope) => api.patch(`/ai/sessions/${encodeURIComponent(id)}`, { title },
+    { expectedAuthScope: scope }).then(r => r.data),
+  remove: (id, scope) => api.delete(`/ai/sessions/${encodeURIComponent(id)}`,
+    { expectedAuthScope: scope }).then(r => r.data),
+};
+
 // ── Model Face-Off API ─────────────────────────────────────────────────────
 export const faceOffApi = {
   run: (prompt, scope, signal) =>

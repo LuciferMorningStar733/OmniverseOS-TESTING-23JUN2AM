@@ -1,7 +1,7 @@
 /**
  * crossToolBridge — P11 Cross-Tool AI Continuity
  *
- * Stores structured context in localStorage so a completed analysis
+ * Keeps explicitly transferred context in memory for the current account so an analysis
  * in one tool can seed the next tool with relevant conclusions.
  *
  * Schema:
@@ -14,31 +14,36 @@
  * }
  */
 
-const KEY = "omniverse_cross_tool";
-const TTL_MS = 10 * 60 * 1000; // 10 minutes
+import { getAuthToken } from "./api";
+
+const TTL_MS = 10 * 60 * 1000;
+let pending = null;
 
 export function writeCrossToolContext({ from, to, label, context }) {
-  try {
-    localStorage.setItem(KEY, JSON.stringify({ from, to, label, context, ts: new Date().toISOString() }));
-  } catch {}
+  const scope = getAuthToken();
+  if (!scope || typeof context !== "string" || context.length > 15000) return false;
+  pending = { scope, from, to, label, context, ts: Date.now() };
+  return true;
 }
 
 export function readCrossToolContext(expectedTo) {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return null;
-    const data = JSON.parse(raw);
-    if (data.to !== expectedTo) return null;
-    if (Date.now() - new Date(data.ts).getTime() > TTL_MS) {
-      localStorage.removeItem(KEY);
-      return null;
-    }
-    return data;
-  } catch { return null; }
+  if (!pending) return null;
+  if (pending.scope !== getAuthToken() || Date.now() - pending.ts > TTL_MS) {
+    pending = null;
+    return null;
+  }
+  if (pending.to !== expectedTo) return null;
+  const {from,to,label,context,ts} = pending;
+  return {from,to,label,context,ts:new Date(ts).toISOString()};
 }
 
-export function clearCrossToolContext() {
-  try { localStorage.removeItem(KEY); } catch {}
+export function clearCrossToolContext() { pending = null; }
+
+if (typeof window !== "undefined") {
+  window.addEventListener("omniverse:auth-changed", clearCrossToolContext);
+  window.addEventListener("storage", () => {
+    if (pending && pending.scope !== getAuthToken()) clearCrossToolContext();
+  });
 }
 
 // ── Formatters — build compact structured context for each transfer ────────
@@ -50,12 +55,12 @@ export function adversaryToWarRoom({ idea, attackText, surviveText }) {
   lines.push(`Original idea: ${idea.slice(0, 300)}${idea.length > 300 ? "…" : ""}`);
   if (surviveText) {
     lines.push("");
-    lines.push("What survived the attack (defensible core):");
+    lines.push("What survived the attack (conditional strengths, not verified facts):");
     lines.push(surviveText.slice(0, 600) + (surviveText.length > 600 ? "…" : ""));
   }
   if (attackText) {
     lines.push("");
-    lines.push("Key attack points (vulnerabilities identified):");
+    lines.push("Key attack points (assumptions and tradeoffs):");
     lines.push(attackText.slice(0, 600) + (attackText.length > 600 ? "…" : ""));
   }
   return lines.join("\n");
