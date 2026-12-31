@@ -1,13 +1,10 @@
-import {requestBrowserDestination} from "../lib/browserSession";
 import React, { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {isCompositionKey} from "../hooks/useDesktopKeyboard";
 import { useOS } from "../context/OSContext";
-import { APPS, getApp } from "../lib/apps";
-import { crud } from "../lib/api";
-import { getRecentUrls, getTimeline } from "../lib/activityTimeline";
-import { listSnapshots, getAutoSnapshot } from "../lib/workspaceSnapshot";
-import { memGet } from "../lib/memoryEngine";
+import { APPS } from "../lib/apps";
+import { getAuthToken } from "../lib/api";
+import { readPaletteSearch } from "../lib/paletteSearchEvidence";
 import { parseActions, executeActions, buildActionSummary } from "../lib/cortexActions";
 import { playKeyTick, playWindowOpen } from "../lib/soundEngine";
 
@@ -15,8 +12,8 @@ import { playKeyTick, playWindowOpen } from "../lib/soundEngine";
  * Universal Command Palette — Ctrl+K
  *
  * AI-first command center. Understands natural language through Cortex.
- * Also searches across: Apps · Notes · Tasks · Memory · Timeline ·
- * Browser History · Clipboard · Workspace Snapshots
+ * Also searches Apps and authenticated Notes, Tasks, Memory and Clipboard.
+ * Unscoped legacy history and snapshots stay in their original apps.
  *
  * Keyboard: ↑/↓ navigate · Enter activate · Esc close
  */
@@ -45,10 +42,7 @@ const SOURCE_LABELS = {
   note:      'Note',
   task:      'Task',
   memory:    'Memory',
-  timeline:  'Recent',
-  url:       'Browser',
   clipboard: 'Clipboard',
-  snapshot:  'Workspace',
 };
 
 const SOURCE_COLORS = {
@@ -58,10 +52,7 @@ const SOURCE_COLORS = {
   note:      '#FCEE09',
   task:      '#39FF14',
   memory:    '#CF9EFF',
-  timeline:  '#FF6314',
-  url:       '#94A3B8',
   clipboard: '#FF003C',
-  snapshot:  '#00F0FF',
 };
 
 const SOURCE_ICONS = {
@@ -71,10 +62,7 @@ const SOURCE_ICONS = {
   note:      'fa-note-sticky',
   task:      'fa-list-check',
   memory:    'fa-brain',
-  timeline:  'fa-clock-rotate-left',
-  url:       'fa-globe',
   clipboard: 'fa-clipboard',
-  snapshot:  'fa-bookmark',
 };
 
 // ── Icons for cortexAction types ───────────────────────────────────────────
@@ -106,13 +94,7 @@ const ACTION_TYPE_COLORS = {
 
 const QUICK_ACTIONS = [
   { id: 'act-mission', label: 'Open Mission Control', icon: 'fa-clone',       event: 'om:open-mission' },
-  { id: 'act-restore', label: 'Restore last session', icon: 'fa-rotate-left', action: 'restore' },
 ];
-
-function hostnameOf(url) {
-  try { return new URL(url).hostname.replace(/^www\./, ''); }
-  catch { return url; }
-}
 
 function tokens(s) {
   return s.toLowerCase().split(/\s+/).filter(Boolean);
@@ -132,29 +114,11 @@ function scoreMatch(text, queryTokens) {
   return score;
 }
 
-// ── Recent search helpers ─────────────────────────────────────────────────
-const RECENT_KEY = 'omni_palette_recent';
 const MAX_RECENT = 8;
-
-function getRecentSearches() {
-  try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); }
-  catch { return []; }
-}
-
-function saveRecentSearch(q) {
-  if (!q || q.trim().length < 2) return;
-  try {
-    const prev = getRecentSearches().filter(r => r.toLowerCase() !== q.toLowerCase());
-    localStorage.setItem(RECENT_KEY, JSON.stringify([q, ...prev].slice(0, MAX_RECENT)));
-  } catch {}
-}
-
-function clearRecentSearches() {
-  try { localStorage.removeItem(RECENT_KEY); } catch {}
-}
+const EMPTY_ITEMS = [];
 
 // ── Source grouping order ─────────────────────────────────────────────────
-const GROUP_ORDER = ['cortex', 'action', 'app', 'note', 'task', 'memory', 'timeline', 'url', 'clipboard', 'snapshot'];
+const GROUP_ORDER = ['cortex', 'action', 'app', 'note', 'task', 'memory', 'clipboard'];
 const GROUP_LABELS = {
   cortex: 'AI',
   action: 'Actions',
@@ -162,10 +126,7 @@ const GROUP_LABELS = {
   note:   'Notes',
   task:   'Tasks',
   memory: 'Memory',
-  timeline: 'Recent Activity',
-  url:    'Browser History',
   clipboard: 'Clipboard',
-  snapshot: 'Workspaces',
 };
 
 export default function CommandPalette() {
@@ -173,16 +134,14 @@ export default function CommandPalette() {
     paletteOpen, setPaletteOpen,
     openApp, windows,
     closeWindow, focusWindow, minimize,
-    restoreLastWorkspace, restoreNamedWorkspace,
   } = useOS();
 
   const [q, setQ]                     = useState('');
   const [selected, setSelected]       = useState(0);
-  const [notes, setNotes]             = useState([]);
-  const [tasks, setTasks]             = useState([]);
-  const [memories, setMemories]       = useState([]);
-  const [clipboard, setClipboard]     = useState([]);
-  const [loading, setLoading]         = useState(false);
+  const [searchState, setSearchState] = useState(null);
+  const requestRef = useRef(null);
+  const scopeRef = useRef(getAuthToken());
+  const [loading, setLoading] = useState(false);
   const [phIdx, setPhIdx]             = useState(0);
   const [recentSearches, setRecentSearches] = useState([]);
   const inputRef                      = useRef(null);
@@ -209,47 +168,71 @@ export default function CommandPalette() {
     return () => clearInterval(t);
   }, [paletteOpen]);
 
-  // ── Hydrate user data when palette opens ──────────────────────────────
-  useEffect(() => {
-    if (!paletteOpen) { setQ(''); return; }
+  // Invalidate synchronously on every observed account transition, even if
+  // the same account returns before a request resolves. Never read or erase
+  // the browser-global legacy search/history/snapshot stores.
+  useLayoutEffect(() => {
+    const authChanged = event => {
+      if (event.type === "storage" && event.key !== null && event.key !== "omniverse_token") return;
+      const token = getAuthToken();
+      scopeRef.current = token;
+      requestRef.current?.abort();
+      requestRef.current = null;
+      activationRef.current = true;
+      setSearchState(null); setRecentSearches([]); setQ(''); setSelected(0); setLoading(false);
+      setPaletteOpen(false);
+    };
+    window.addEventListener("omniverse:auth-changed", authChanged);
+    window.addEventListener("storage", authChanged);
+    return () => {
+      window.removeEventListener("omniverse:auth-changed", authChanged);
+      window.removeEventListener("storage", authChanged);
+    };
+  }, [setPaletteOpen]);
+
+  useLayoutEffect(() => {
+    setSearchState(null);
     setSelected(0);
-    setRecentSearches(getRecentSearches());
-    let cancelled = false;
+    if (!paletteOpen) { setQ(''); setLoading(false); return; }
+    const scope = getAuthToken();
+    if (scopeRef.current !== scope) {
+      scopeRef.current = scope;
+      setRecentSearches([]); setQ('');
+    }
+    if (!scope) { setLoading(false); return; }
+    const controller = new AbortController();
+    requestRef.current = controller;
     setLoading(true);
-    Promise.allSettled([
-      crud('notes').list(),
-      crud('tasks').list(),
-      crud('memories').list(),
-      crud('clipboard').list(),
-    ]).then((results) => {
-      if (cancelled) return;
-      setNotes(results[0].status === 'fulfilled' ? results[0].value : []);
-      setTasks(results[1].status === 'fulfilled' ? results[1].value : []);
-      setMemories(results[2].status === 'fulfilled' ? results[2].value : []);
-      setClipboard(results[3].status === 'fulfilled' ? results[3].value : []);
-    }).finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+    const current = () => requestRef.current === controller && !controller.signal.aborted &&
+      scopeRef.current === scope && getAuthToken() === scope;
+    const deadline=setTimeout(()=>{if(current()){requestRef.current=null;controller.abort();setSearchState(null);setLoading(false);}},12000);
+    readPaletteSearch(scope,controller.signal).then(value => {
+      if (current()) setSearchState({owner:controller, value});
+    }).catch(() => {
+      if (current()) setSearchState({owner:controller,value:null});
+    }).finally(() => { clearTimeout(deadline); if (current()) setLoading(false); });
+    return () => {
+      clearTimeout(deadline); controller.abort();
+      if (requestRef.current === controller) requestRef.current = null;
+    };
   }, [paletteOpen]);
 
-  const recentUrls = useMemo(() => paletteOpen ? getRecentUrls(8)   : [], [paletteOpen]);
-  const timeline   = useMemo(() => paletteOpen ? getTimeline(12)    : [], [paletteOpen]);
-  const snapshots  = useMemo(() => {
-    if (!paletteOpen) return [];
-    const named = listSnapshots().map(n => ({ name: n, isAuto: false }));
-    const auto  = getAutoSnapshot();
-    if (auto.hasSnapshot) named.unshift({ name: '__auto__', label: `Last session (${auto.windowCount}w)`, isAuto: true });
-    return named;
-  }, [paletteOpen]);
+  const scopeCurrent = scopeRef.current === getAuthToken();
+  const board = paletteOpen && scopeCurrent && searchState?.owner === requestRef.current ? searchState?.value : null;
+  const notes = board?.notes?.items || EMPTY_ITEMS;
+  const tasks = board?.tasks?.items || EMPTY_ITEMS;
+  const memories = board?.memories?.items || EMPTY_ITEMS;
+  const clipboard = board?.clipboard?.items || EMPTY_ITEMS;
+  const incomplete = !board || Object.values(board).some(value => !value || value.hasMore || value.invalid > 0);
 
   // ── Build unified result list ─────────────────────────────────────────
   const results = useMemo(() => {
-    const qt   = tokens(q.trim());
+    const qt   = tokens(scopeCurrent ? q.trim() : '');
     const empty = qt.length === 0;
     const rows  = [];
-    const qLow  = q.trim().toLowerCase();
 
     // ── 1. Cortex AI row (always first when there's a query) ─────────────
-    if (q.trim()) {
+    if (scopeCurrent && q.trim() && scopeRef.current) {
       rows.push({
         source:   'cortex',
         id:       'cortex-query',
@@ -261,7 +244,7 @@ export default function CommandPalette() {
     }
 
     // ── 2. Structured cortex actions parsed from the query ────────────────
-    if (q.trim()) {
+    if (scopeCurrent && q.trim() && scopeRef.current) {
       const parsed = parseActions(q.trim());
       for (const a of parsed) {
         const appInfo = a.appId ? APPS.find(ap => ap.id === a.appId) : null;
@@ -289,48 +272,27 @@ export default function CommandPalette() {
     }
 
     // ── 4. Notes ─────────────────────────────────────────────────────────
-    for (const n of notes) {
+    for (const n of empty ? [] : notes) {
       const s = empty ? 0.3 : scoreMatch(`${n.title || ''} ${n.content || ''}`, qt);
       if (s > 0) rows.push({ source: 'note', id: n.id, title: n.title || 'Untitled', subtitle: (n.content || '').slice(0, 60), score: s, payload: { type: 'open_app', appId: 'notes' } });
     }
 
     // ── 5. Tasks ─────────────────────────────────────────────────────────
-    for (const t of tasks) {
+    for (const t of empty ? [] : tasks) {
       const s = empty ? 0.3 : scoreMatch(`${t.title} ${t.description || ''}`, qt);
       if (s > 0) rows.push({ source: 'task', id: t.id, title: t.title, subtitle: t.status, score: s, payload: { type: 'open_app', appId: 'tasks' } });
     }
 
     // ── 6. Memories ───────────────────────────────────────────────────────
-    for (const m of memories) {
-      const s = empty ? 0.2 : scoreMatch(`${m.content || ''} ${m.tag || ''}`, qt);
-      if (s > 0) rows.push({ source: 'memory', id: m.id, title: (m.content || '').slice(0, 80), subtitle: m.tag, score: s, payload: { type: 'open_app', appId: 'memory' } });
+    for (const m of empty ? [] : memories) {
+      const s = empty ? 0.2 : scoreMatch(`${m.title || ''} ${m.content || ''} ${m.category || ''}`, qt);
+      if (s > 0) rows.push({ source: 'memory', id: m.id, title: (m.title || m.content).slice(0, 80), subtitle: m.category, score: s, payload: { type: 'open_app', appId: 'memory' } });
     }
 
     // ── 7. Clipboard ─────────────────────────────────────────────────────
-    for (const c of clipboard) {
+    for (const c of empty ? [] : clipboard) {
       const s = empty ? 0.2 : scoreMatch(`${c.content || ''} ${c.label || ''}`, qt);
       if (s > 0) rows.push({ source: 'clipboard', id: c.id, title: (c.label || c.content || '').slice(0, 80), subtitle: c.content?.slice(0, 60), score: s, payload: { type: 'open_app', appId: 'clipboard' } });
-    }
-
-    // ── 8. Browser history ────────────────────────────────────────────────
-    for (const u of recentUrls) {
-      const host = hostnameOf(u);
-      const s = empty ? 0.4 : Math.max(scoreMatch(host, qt), scoreMatch(u, qt) * 0.6);
-      if (s > 0) rows.push({ source: 'url', id: u, title: host, subtitle: u, score: s, payload: { type: 'open_url', url: u } });
-    }
-
-    // ── 9. Timeline ───────────────────────────────────────────────────────
-    for (const ev of timeline) {
-      const label = ev.appId ? (getApp(ev.appId)?.name || ev.appId) : ev.url ? hostnameOf(ev.url) : ev.text || ev.type;
-      const s = empty ? 0.15 : scoreMatch(`${label} ${ev.type}`, qt);
-      if (s > 0) rows.push({ source: 'timeline', id: `${ev.ts}-${ev.type}`, title: label, subtitle: ev.type.replace(/_/g, ' '), score: s * 0.8, payload: { type: 'timeline', ev } });
-    }
-
-    // ── 10. Workspace snapshots ───────────────────────────────────────────
-    for (const sn of snapshots) {
-      const display = sn.label || sn.name;
-      const s = empty ? 0.35 : scoreMatch(`${display} workspace session restore`, qt);
-      if (s > 0) rows.push({ source: 'snapshot', id: sn.name, title: display, subtitle: sn.isAuto ? 'auto-saved' : 'snapshot', score: s, payload: { type: 'snapshot', sn } });
     }
 
     // ── 11. Quick actions ─────────────────────────────────────────────────
@@ -341,7 +303,7 @@ export default function CommandPalette() {
 
     rows.sort((a, b) => b.score - a.score);
     return rows.slice(0, 30);
-  }, [q, notes, tasks, memories, clipboard, recentUrls, timeline, snapshots]);
+  }, [q, notes, tasks, memories, clipboard, scopeCurrent]);
 
   // Clamp selection when results change
   useEffect(() => {
@@ -351,15 +313,14 @@ export default function CommandPalette() {
 
   // ── Execute a result row ───────────────────────────────────────────────
   const activate = useCallback(async (row) => {
-    if (!row || activationRef.current || !paletteOpen) return;
+    if (!row || activationRef.current || !paletteOpen || scopeRef.current !== getAuthToken()) return;
     const p = row.payload;
     if(p.type==="cortex_action"&&actionInFlightRef.current)return;
     activationRef.current=true;
 
     // Save search before any early return (covers cortex + cortex_action paths)
     if (q.trim().length >= 2) {
-      saveRecentSearch(q.trim());
-      setRecentSearches(getRecentSearches());
+      if(scopeRef.current)setRecentSearches(prev=>[q.trim(),...prev.filter(r=>r.toLowerCase()!==q.trim().toLowerCase())].slice(0,MAX_RECENT));
     }
 
     if (p.type === 'cortex') {
@@ -396,24 +357,13 @@ export default function CommandPalette() {
 
     if (p.type === 'open_app') {
       openApp(p.appId);
-    } else if (p.type === 'open_url') {
-      if(requestBrowserDestination(p.url))openApp('browser');
-    } else if (p.type === 'timeline') {
-      if (p.ev.appId) openApp(p.ev.appId);
-      else if (p.ev.url) {
-        if(requestBrowserDestination(p.ev.url))openApp('browser');
-      }
-    } else if (p.type === 'snapshot') {
-      if (p.sn.isAuto) restoreLastWorkspace?.();
-      else restoreNamedWorkspace?.(p.sn.name);
     } else if (p.type === 'quick') {
-      if (p.act.action === 'restore') restoreLastWorkspace?.();
-      else if (p.act.event) window.dispatchEvent(new CustomEvent(p.act.event));
+      if (p.act.event) window.dispatchEvent(new CustomEvent(p.act.event));
     }
 
     setPaletteOpen(false);
     setQ('');
-  }, [q, openApp, closeWindow, focusWindow, minimize, windows, setPaletteOpen, restoreLastWorkspace, restoreNamedWorkspace,paletteOpen]);
+  }, [q, openApp, closeWindow, focusWindow, minimize, windows, setPaletteOpen,paletteOpen]);
 
   const handleKeyDown = useCallback((e) => {
     if(e.defaultPrevented||isCompositionKey(e))return;
@@ -498,7 +448,7 @@ export default function CommandPalette() {
             <input
               ref={inputRef}
               data-testid="palette-input"
-              value={q}
+              value={scopeCurrent ? q : ""}
               role="combobox"
               aria-label="Command palette search"
               aria-expanded={results.length > 0}
@@ -546,6 +496,17 @@ export default function CommandPalette() {
           {/* ── Divider ───────────────────────────────────────────────── */}
           <div style={{ height: 1, background: 'rgba(255,255,255,0.05)', margin: '0 1px' }} />
 
+          <div role="status" style={{padding:'6px 20px',fontSize:10,color:'rgba(255,255,255,0.42)'}}>
+            {!scopeCurrent || !scopeRef.current ? 'Sign in for workspace search.' : loading ? 'Loading your workspace…' : incomplete ? 'Workspace results partial or unavailable.' : 'Workspace search ready.'}
+            {' '}Legacy history and snapshots are not searched.
+          </div>
+          {scopeCurrent && scopeRef.current && !q.trim() && results.length>0 && recentSearches.length>0 && (
+            <div aria-label="Session recent searches" style={{display:'flex',gap:6,padding:'2px 20px 8px',overflowX:'auto'}}>
+              {recentSearches.slice(0,5).map(rs=><button key={rs} onClick={()=>{if(scopeRef.current===getAuthToken()) {setQ(rs);setSelected(0);inputRef.current?.focus();}}}
+                style={{maxWidth:140,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontSize:11,color:'rgba(255,255,255,0.6)',border:'1px solid #273346',borderRadius:12,padding:'3px 8px'}}>{rs}</button>)}
+              <button onClick={()=>setRecentSearches([])} style={{fontSize:11,color:'rgba(255,255,255,0.5)'}}>Clear searches</button>
+            </div>
+          )}
           {/* ── Results ───────────────────────────────────────────────── */}
           <div
             data-testid="palette-results"
@@ -567,7 +528,6 @@ export default function CommandPalette() {
                       { label: 'Open Cortex AI', icon: 'fa-wand-magic-sparkles', color: '#CF9EFF', action: () => { openApp('chat'); setPaletteOpen(false); } },
                       { label: 'Mission Control', icon: 'fa-clone', color: '#00F0FF', action: () => { window.dispatchEvent(new CustomEvent('om:open-mission')); setPaletteOpen(false); } },
                       { label: 'New Note', icon: 'fa-note-sticky', color: '#FCEE09', action: () => { openApp('notes'); setPaletteOpen(false); } },
-                      { label: 'Restore Session', icon: 'fa-rotate-left', color: '#39FF14', action: () => { restoreLastWorkspace?.(); setPaletteOpen(false); } },
                     ].map((item) => (
                       <button key={item.label} onClick={item.action}
                         style={{
@@ -588,13 +548,13 @@ export default function CommandPalette() {
                 </div>
 
                 {/* Recent searches */}
-                {recentSearches.length > 0 && (
+                {scopeCurrent && scopeRef.current && recentSearches.length > 0 && (
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, paddingLeft: 8, paddingRight: 4 }}>
                       <span style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.18)', fontFamily: "'JetBrains Mono', monospace", letterSpacing: '0.1em', textTransform: 'uppercase' }}>
                         Recent Searches
                       </span>
-                      <button onClick={() => { clearRecentSearches(); setRecentSearches([]); }}
+                      <button onClick={() => { setRecentSearches([]); }}
                         style={{ fontSize: 9, color: 'rgba(255,255,255,0.15)', background: 'none', border: 'none', cursor: 'pointer', fontFamily: "'JetBrains Mono', monospace', padding: '0 2px'" }}>
                         clear
                       </button>
@@ -622,7 +582,7 @@ export default function CommandPalette() {
                 )}
 
                 {/* Hint chips when no recent */}
-                {recentSearches.length === 0 && (
+                {(!scopeCurrent || recentSearches.length === 0) && (
                   <div>
                     <div style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.18)', fontFamily: "'JetBrains Mono', monospace", letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 8, paddingLeft: 8 }}>
                       Try Asking
@@ -666,7 +626,6 @@ export default function CommandPalette() {
               });
               const orderedGroups = GROUP_ORDER.filter(g => groups[g]);
 
-              let globalIdx = 0;
               return orderedGroups.map(groupKey => {
                 const groupRows = groups[groupKey];
                 const groupLabel = GROUP_LABELS[groupKey] || groupKey;

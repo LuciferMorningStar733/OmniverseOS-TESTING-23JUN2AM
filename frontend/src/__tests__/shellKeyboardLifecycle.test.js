@@ -5,7 +5,7 @@ import {useDesktopKeyboard,isTypingTarget} from "../hooks/useDesktopKeyboard";
 const mockOpen=jest.fn(),mockList=jest.fn(async()=>[]),mockExecute=jest.fn(async()=>[]);
 let mockOS;
 jest.mock("../context/OSContext",()=>({useOS:()=>mockOS}));
-jest.mock("../lib/api",()=>({crud:()=>({list:mockList}),getAuthToken:()=> "fixture"}));
+jest.mock("../lib/api",()=>({api:{get:async()=>({data:await mockList()})},taskBoardApi:{list:(...args)=>mockList(...args)},memoryBoardApi:{list:(...args)=>mockList(...args)},clipboardBoardApi:{list:(...args)=>mockList(...args)},getAuthToken:()=> "fixture"}));
 jest.mock("../lib/activityTimeline",()=>({getRecentUrls:()=>[],getTimeline:()=>[]}));
 jest.mock("../lib/workspaceSnapshot",()=>({listSnapshots:()=>[],getAutoSnapshot:()=>({hasSnapshot:false})}));
 jest.mock("../lib/cortexActions",()=>({parseActions:()=>[],executeActions:(...args)=>mockExecute(...args),buildActionSummary:()=>""}));
