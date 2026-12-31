@@ -112,7 +112,8 @@ export default function WindowsPhoneAppList({ onOpenApp, onNavigateToStart }) {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="search omniverseos..."
+            aria-label="Search apps"
+            placeholder="Search apps…"
             style={{
               background: "transparent",
               border: "none",
@@ -125,6 +126,7 @@ export default function WindowsPhoneAppList({ onOpenApp, onNavigateToStart }) {
           />
           {searchQuery && (
             <button
+              aria-label="Clear app search"
               onClick={() => setSearchQuery("")}
               style={{
                 background: "transparent",
