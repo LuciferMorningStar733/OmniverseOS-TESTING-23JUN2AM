@@ -5,7 +5,7 @@ import { getApp } from "../../lib/apps";
 import { playClick, playWindowClose } from "../../lib/soundEngine";
 
 export default function WindowsPhoneTaskSwitcher({ isOpen, onClose, onOpenApp }) {
-  const { openWindows, activeId, closeWindow, focusWindow } = useOS();
+  const { windows: openWindows, activeId, closeWindow, focusWindow } = useOS();
 
   if (!isOpen) return null;
 
