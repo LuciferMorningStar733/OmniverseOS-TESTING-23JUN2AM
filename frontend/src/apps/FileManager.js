@@ -156,6 +156,7 @@ export default function FileManager() {
         </form>}
         <div className="px-3 py-1.5 text-[11px] font-mono border-b border-slate-100 text-slate-500">
           Virtual account workspace · upload limit 5 MiB per file · not the computer's filesystem
+          {selected&&!visible.some(row=>row.id===selected.id)&&<div role="status" className="text-amber-700 break-words">Selected outside current filter: {selected.name}. Toolbar actions still apply to this selection.</div>}
           {working&&<span role="status" className="ml-2 text-blue-600">Verifying storage…</span>}
           {notice&&<div role="status" className="text-emerald-700">{notice}</div>}
           {error&&<div role="alert" className="text-red-700">{error}</div>}

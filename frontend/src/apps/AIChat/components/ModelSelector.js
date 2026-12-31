@@ -79,6 +79,7 @@ export function ModelSelect({ value, onChange, disabled }) {
             animation: "selectSlide 0.14s ease",
           }}
         >
+          <style>{`.cortex-model-option[data-highlighted], .cortex-model-option:hover { background: rgba(0,240,255,0.07); }`}</style>
           <SelectPrimitive.Viewport style={{ padding: "4px 0" }}>
             {MODEL_OPTIONS.map((opt) => {
               const bc = BADGE_COLORS[opt.badge];
@@ -86,6 +87,7 @@ export function ModelSelect({ value, onChange, disabled }) {
                 <SelectPrimitive.Item
                   key={opt.value}
                   value={opt.value}
+                  className="cortex-model-option"
                   style={{
                     display: "flex", alignItems: "center", justifyContent: "space-between",
                     padding: "9px 14px",
@@ -98,8 +100,6 @@ export function ModelSelect({ value, onChange, disabled }) {
                     userSelect: "none",
                     borderBottom: "1px solid rgba(255,255,255,0.04)",
                   }}
-                  onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(0,240,255,0.07)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
                 >
                   <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                     <SelectPrimitive.ItemIndicator>

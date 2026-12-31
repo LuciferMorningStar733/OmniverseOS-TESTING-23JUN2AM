@@ -21,7 +21,7 @@ test("loading/failed source is unknown, not an empty board; retry shows real rec
 test("legacy and capped records remain visible; status move transmits only compared status",async()=>{
  taskBoardApi.list.mockResolvedValueOnce(board([one,old],true,2));taskBoardApi.move.mockResolvedValue({...old,status:"doing"});taskBoardApi.list.mockResolvedValue(board([one,{...old,status:"doing"}]));
  render(<Tasks/>);await screen.findByText("Legacy task");expect(screen.getByText("Needs classification")).toBeInTheDocument();expect(screen.getByText(/Showing latest 200 tasks/)).toBeInTheDocument();
- const card=screen.getByTestId("task-card-old");fireEvent.click(within(card).getByRole("button",{name:"Move task to In Progress"}));
+ const card=screen.getByTestId("task-card-old");fireEvent.click(within(card).getByRole("button",{name:"Move task to In Progress: Legacy task"}));
  await waitFor(()=>expect(taskBoardApi.move).toHaveBeenCalledWith("old",{status:"doing",expected_status:"old-state"},"A",expect.any(AbortSignal)));
  await screen.findByText(/Change confirmed/);await waitFor(()=>expect(taskBoardApi.list).toHaveBeenCalledTimes(2));
 });
@@ -37,7 +37,7 @@ test("mismatched create or move receipt cannot claim saved success",async()=>{
  taskBoardApi.create.mockResolvedValue({id:"wrong",title:"Incorrect",description:"",status:"todo",priority:"medium"});
  render(<Tasks/>);await screen.findByText("Read chapter");fireEvent.change(screen.getByTestId("task-input"),{target:{value:"Right title"}});fireEvent.click(screen.getByTestId("task-add"));
  await screen.findByRole("alert");expect(taskBoardApi.create).toHaveBeenCalledTimes(1);expect(screen.getByTestId("task-input")).toHaveValue("Right title");expect(screen.queryByText(/Change confirmed/)).not.toBeInTheDocument();
- await waitFor(()=>expect(screen.getByRole("button",{name:"Move task to In Progress"})).toBeEnabled());taskBoardApi.move.mockResolvedValue({...one,status:"done"});fireEvent.click(screen.getByRole("button",{name:"Move task to In Progress"}));await screen.findByRole("alert");expect(screen.queryByText(/Change confirmed/)).not.toBeInTheDocument();
+ await waitFor(()=>expect(screen.getByRole("button",{name:"Move task to In Progress: Read chapter"})).toBeEnabled());taskBoardApi.move.mockResolvedValue({...one,status:"done"});fireEvent.click(screen.getByRole("button",{name:"Move task to In Progress: Read chapter"}));await screen.findByRole("alert");expect(screen.queryByText(/Change confirmed/)).not.toBeInTheDocument();
 });
 test("deletion requires an explicit confirmation and exact receipt",async()=>{
  taskBoardApi.remove.mockResolvedValue({ok:true,id:"one"});render(<Tasks/>);await screen.findByText("Read chapter");
@@ -60,4 +60,13 @@ test("Cortex refresh supersedes in-flight list and rejects late obsolete records
 test("malformed server list fails closed; valid null state remains visible",()=>{
  expect(normalizeTaskBoard([one])).toBeNull();expect(normalizeTaskBoard(board([one,one]))).toBeNull();
  expect(normalizeTaskBoard(board([{...old,status:null}])).items[0].status).toBeNull();
+});
+
+test("task move controls identify both visible record and destination",async()=>{
+ const two=task("two","Practise keyboard");taskBoardApi.list.mockResolvedValue(board([one,two]));render(<Tasks/>);await screen.findByText("Practise keyboard");
+ const a=screen.getByTestId("task-card-one"),b=screen.getByTestId("task-card-two");
+ const aMove=screen.getByRole("button",{name:"Move task to In Progress: Read chapter"}),bMove=screen.getByRole("button",{name:"Move task to In Progress: Practise keyboard"});
+ expect(a).toContainElement(aMove);expect(b).toContainElement(bMove);expect(aMove).toHaveTextContent("In Progress");expect(bMove).toHaveTextContent("In Progress");
+ expect(within(a).getByRole("button",{name:"Move task to Done: Read chapter"})).toBeInTheDocument();expect(within(b).getByRole("button",{name:"Move task to Done: Practise keyboard"})).toBeInTheDocument();
+ act(()=>bMove.focus());expect(bMove).toHaveFocus();expect(taskBoardApi.move).not.toHaveBeenCalled();expect(taskBoardApi.create).not.toHaveBeenCalled();expect(taskBoardApi.remove).not.toHaveBeenCalled();
 });

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { aiApi, memoryApi, MODEL_LABELS, PROVIDER_LABELS, getPreferredProvider, getAuthToken } from "../lib/api";
 import { stageSwarmGoal } from "../lib/swarmDraft";
@@ -17,6 +17,7 @@ import CortexClarificationModal from "../components/CortexClarificationModal";
 import { playAIProcess, playAIReady } from "../lib/soundEngine";
 import { useChatSessions } from "../hooks/useChatSessions";
 import { useChatHistory } from "../hooks/useChatHistory";
+import { useDebateRun } from "../hooks/useDebateRun";
 import ChatSessionSidebar from "../components/ChatSessionSidebar";
 import ContextChips from "./AIChat/components/ContextChips";
 import PaletteDraftReview from "./AIChat/components/PaletteDraftReview";
@@ -31,6 +32,18 @@ import AITelemetryIndicator from "../components/AITelemetryIndicator";
 
 const FALLBACK_SESSION_ID = "main";
 const sameSelection=(a,b)=>!!a&&!!b&&a.id===b.id&&a.scope===b.scope&&a.version===b.version;
+// Stream updates retain their row token; loaded/local rows retain their object identity.
+const revealKey=m=>m.streamRow??m;
+// A clear boundary excludes message identities, not positions. An empty
+// assistant placeholder can disappear when its request is superseded.
+const makeContextCutoff=(selection,rows)=>({
+  selection,
+  streams:new Set(rows.filter(m=>m.streamRow).map(m=>m.streamRow)),
+  rows:new WeakSet(rows.filter(m=>!m.streamRow)),
+});
+const afterContextClear=(rows,selection,cutoff)=>sameSelection(selection,cutoff?.selection)
+  ?rows.filter(m=>!cutoff.streams.has(m.streamRow)&&!cutoff.rows.has(m))
+  :rows;
 
 
 
@@ -96,49 +109,16 @@ const DEBATE_MODELS = [
   { preferred_provider: "cerebras", model: "llama-3.3-70b",           label: "Cerebras",      shortLabel: "Cerebras", color: "#A855F7", icon: "fa-microchip" },
 ];
 
-// Semantic Consensus Engine — replaces Jaccard word-overlap
-async function computeSemanticConsensus(panels, question) {
-  const responses = panels
-    .filter(p => p.done && !p.error && p.content)
-    .map(p => ({ provider: p.label || p.provider || 'Model', content: p.content }));
-  if (responses.length < 2) return null;
-  try {
-    const token = localStorage.getItem('omniverse_token');
-    const base = process.env.REACT_APP_BACKEND_URL || '';
-    const res = await fetch(`${base}/api/ai/consensus`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify({ responses, question: question || '' }),
-    });
-    if (!res.ok) throw new Error(`consensus API ${res.status}`);
-    return await res.json();
-  } catch (e) {
-    console.warn('Semantic consensus failed, using fallback', e);
-    // Fallback: basic token overlap if backend is unreachable
-    const tok = t => new Set((t.toLowerCase().match(/\b\w{3,}\b/g) || []));
-    const texts = responses.map(r => r.content);
-    const n = texts.length;
-    const scores = texts.map((_, i) => {
-      let sum = 0;
-      const s1 = tok(texts[i]);
-      for (let j = 0; j < n; j++) {
-        if (i !== j) {
-          const s2 = tok(texts[j]);
-          let inter = 0;
-          for (const w of s1) if (s2.has(w)) inter++;
-          const union = s1.size + s2.size - inter;
-          sum += union === 0 ? 1 : inter / union;
-        }
-      }
-      return Math.round((sum / (n - 1)) * 100);
-    });
-    const overall = Math.round(scores.reduce((a, b) => a + b, 0) / n);
-    return { consensus: null, status: 'UNAVAILABLE', is_fallback: true, meaning_match: null, reasoning_match: null, evidence_match: null, style_similarity: null, summary: 'Semantic consensus unavailable.', scores, overall };
-  }
-}
+const panelOutcome=p=>({partial:"PARTIAL",empty:"NO OUTPUT",failed:"FAILED",cancelled:"CANCELLED"}[p.outcome]||"FAILED");
+const panelStance=(agreement,panel)=>agreement?.status==="AVAILABLE"&&panel.outcome==="complete"?
+  agreement.per_model.find(m=>m.provider===panel.label)?.stance:null;
+const stanceColor=stance=>stance==="agree"?"#39FF14":stance==="partial"?"#F59E0B":"#FF4444";
+const finalLabels={complete:"CONCLUDED",partial:"PARTIAL",empty:"NO OUTPUT",unavailable:"UNAVAILABLE",skipped:"NOT GENERATED",cancelled:"CANCELLED"};
+const finalEmpty={empty:"The synthesis returned no content.",unavailable:"Final synthesis unavailable; review the completed reports.",skipped:"At least two completed nonempty reports are required.",cancelled:"Debate was cancelled before a final verdict."};
 
 /* ── Final Verdict Card — Phase 12: JARVIS 3038 flagship aesthetics ──────────── */
-const FinalVerdictCard = React.memo(function FinalVerdictCard({ synthesis, streaming }) {
+const FinalVerdictCard = React.memo(function FinalVerdictCard({ synthesis, status }) {
+  const streaming=status==="streaming";
   return (
     <div
       className="rounded-2xl border border-cyan-500/30 shadow-[0_0_20px_rgba(0,255,255,0.05)]"
@@ -172,13 +152,13 @@ const FinalVerdictCard = React.memo(function FinalVerdictCard({ synthesis, strea
         {streaming && (
           <span style={{ fontSize: 11, color: "rgba(0,240,255,0.6)", animation: "cortexCursorBlink 0.8s ease-in-out infinite", flexShrink: 0 }}>▋</span>
         )}
-        {!streaming && synthesis && (
+        {!streaming && finalLabels[status] && (
           <div style={{
             fontSize: 8.5, padding: "2px 8px", borderRadius: 4,
             background: "rgba(0,240,255,0.06)", border: "1px solid rgba(0,240,255,0.18)",
             color: "rgba(0,240,255,0.6)", fontFamily: "'JetBrains Mono', monospace",
             letterSpacing: "0.10em", textTransform: "uppercase",
-          }}>CONCLUDED</div>
+          }}>{finalLabels[status]}</div>
         )}
       </div>
       {/* Body */}
@@ -198,6 +178,7 @@ const FinalVerdictCard = React.memo(function FinalVerdictCard({ synthesis, strea
             </span>
           </div>
         )}
+        {!synthesis&&!streaming&&finalEmpty[status]&&<div role="status" style={{fontSize:11,color:"rgba(255,255,255,0.45)"}}>{finalEmpty[status]}</div>}
         {synthesis && (
           <div className="leading-relaxed" style={{ fontSize: 15, color: "rgba(255,255,255,0.92)" }}>
             <MarkdownRenderer content={synthesis} streaming={streaming} />
@@ -208,7 +189,7 @@ const FinalVerdictCard = React.memo(function FinalVerdictCard({ synthesis, strea
   );
 });
 
-const DebateGrid = React.memo(function DebateGrid({ panels, agreement, prompt, synthesis, synthesisStreaming }) {
+const DebateGrid = React.memo(function DebateGrid({ panels, agreement, prompt, synthesis, synthesisStatus, phase }) {
 
   if (!panels) {
     return (
@@ -217,7 +198,7 @@ const DebateGrid = React.memo(function DebateGrid({ panels, agreement, prompt, s
           <i className="fa-solid fa-users" style={{ fontSize: 20, color: "#FF6314" }} />
         </div>
         <div style={{ fontSize: 12.5, color: "rgba(255,255,255,0.35)", fontFamily: "'JetBrains Mono', monospace", letterSpacing: "0.04em" }}>
-          Send a prompt — 4 models respond in parallel
+          Send a prompt — 4 model requests run in parallel
         </div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "center", marginTop: 2 }}>
           {DEBATE_MODELS.map((m) => (
@@ -241,19 +222,21 @@ const DebateGrid = React.memo(function DebateGrid({ panels, agreement, prompt, s
       <div style={{ padding: "7px 14px", borderBottom: "1px solid rgba(255,100,20,0.12)", background: "rgba(255,100,20,0.04)", flexShrink: 0, display: "flex", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 8.5, fontFamily: "'JetBrains Mono', monospace", color: "#FF6314", letterSpacing: "0.12em", textTransform: "uppercase", marginBottom: 2, display: "flex", alignItems: "center", gap: 5 }}>
-            <i className="fa-solid fa-users" style={{ fontSize: 8 }} />Debate · 4 models
+            <i className="fa-solid fa-users" style={{ fontSize: 8 }} />Debate · 4 requested models
           </div>
           <div style={{ fontSize: 12, color: "rgba(255,255,255,0.65)", fontStyle: "italic", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             "{prompt}"
           </div>
         </div>
-{agreement && (() => {
-          const isUnavailable = agreement.status === 'UNAVAILABLE' || (agreement.consensus == null && agreement.overall == null);
-          const cs = agreement.consensus != null ? agreement.consensus : agreement.overall;
-          const mm = agreement.meaning_match != null ? agreement.meaning_match : cs;
-          const rm = agreement.reasoning_match != null ? agreement.reasoning_match : cs;
-          const em = agreement.evidence_match != null ? agreement.evidence_match : cs;
-          const ss = agreement.style_similarity != null ? agreement.style_similarity : cs;
+{phase==="consensus"&&<div role="status" style={{fontSize:10,color:"rgba(255,255,255,0.45)"}}>Evaluating completed reports…</div>}
+        {phase==="cancelled"&&<div role="status" style={{fontSize:10,color:"rgba(255,255,255,0.45)"}}>Debate cancelled.</div>}
+        {agreement && (() => {
+          const isUnavailable = agreement.status !== 'AVAILABLE';
+          const cs = agreement.consensus;
+          const mm = agreement.meaning_match;
+          const rm = agreement.reasoning_match;
+          const em = agreement.evidence_match;
+          const ss = agreement.style_similarity;
           const csColor = isUnavailable ? '#F59E0B' : cs >= 70 ? '#39FF14' : cs >= 40 ? '#F59E0B' : '#FF4444';
           const summary = agreement.summary || '';
           const uniqueInsights = agreement.unique_insights || [];
@@ -310,11 +293,8 @@ const DebateGrid = React.memo(function DebateGrid({ panels, agreement, prompt, s
       {/* ── Mobile vertical stream — all 4 models simultaneously, hidden on md+ ── */}
       <div className="debate-mobile-stream">
         {panels && panels.map((panel, idx) => {
-          const _pm = agreement?.per_model;
-          const agScore = _pm
-            ? (_pm[idx]?.stance === 'agree' ? (agreement.consensus != null ? agreement.consensus : null) : _pm[idx]?.stance === 'partial' ? 65 : 30)
-            : agreement?.scores?.[idx];
-          const scoreColor = agScore == null ? panel.color : agScore >= 70 ? "#39FF14" : agScore >= 50 ? "#F59E0B" : "#FF4444";
+          const stance=panelStance(agreement,panel);
+          const scoreColor=stance?stanceColor(stance):panel.color;
           return (
             <div
               key={idx}
@@ -335,14 +315,14 @@ const DebateGrid = React.memo(function DebateGrid({ panels, agreement, prompt, s
                   animation: panel.streaming ? "orbPulse 1s ease-in-out infinite" : "none",
                 }} />
                 <i className={`fa-solid ${panel.icon}`} style={{ fontSize: 12, color: panel.color, flexShrink: 0 }} />
-                <span style={{ fontSize: 13, fontWeight: 600, color: "#fff", fontFamily: "'JetBrains Mono', monospace", flex: 1 }}>{panel.label}</span>
-                {agScore != null && panel.done && !panel.error && (
+                <span style={{ fontSize: 13, fontWeight: 600, color: "#fff", fontFamily: "'JetBrains Mono', monospace", flex: 1 }}>{panel.label}{panel.modelUsed&&panel.modelUsed!==panel.model?` · ${panel.modelUsed}`:""}</span>
+                {stance && panel.done && !panel.error && (
                   <div style={{ display: "flex", alignItems: "center", gap: 3, padding: "2px 8px", borderRadius: 5, background: `${scoreColor}12`, border: `1px solid ${scoreColor}2e`, flexShrink: 0 }}>
-                    <span style={{ fontSize: 11, fontWeight: 700, color: scoreColor, fontFamily: "'JetBrains Mono', monospace" }}>{agScore}%</span>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: scoreColor, fontFamily: "'JetBrains Mono', monospace" }}>{stance.toUpperCase()}</span>
                   </div>
                 )}
                 {panel.streaming && <span style={{ fontSize: 11, color: `${panel.color}bb`, animation: "cortexCursorBlink 0.8s ease-in-out infinite", flexShrink: 0 }}>▋</span>}
-                {panel.error && <span style={{ fontSize: 10, color: "#FF4444", fontFamily: "'JetBrains Mono', monospace", flexShrink: 0 }}>FAILED</span>}
+                {panel.error && <span style={{ fontSize: 10, color: "#FF4444", fontFamily: "'JetBrains Mono', monospace", flexShrink: 0 }}>{panelOutcome(panel)}</span>}
               </div>
               {/* Card body — flagship typography spec */}
               <div style={{ padding: "12px 16px" }}>
@@ -364,16 +344,16 @@ const DebateGrid = React.memo(function DebateGrid({ panels, agreement, prompt, s
           );
         })}
         {/* Final Verdict — appears below the 4 model cards on mobile */}
-        {(synthesis != null || synthesisStreaming) && (
-          <FinalVerdictCard synthesis={synthesis} streaming={synthesisStreaming} />
+        {(synthesisStatus!=="idle") && (
+          <FinalVerdictCard synthesis={synthesis} status={synthesisStatus} />
         )}
       </div>
 
       {/* ── Desktop 2×2 grid + Final Verdict — hidden on mobile via CSS ── */}
       <div className="debate-desktop-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gridTemplateRows: "1fr 1fr auto", minHeight: 520, overflow: "visible" }}>
         {panels.map((panel, idx) => {
-          const _pm = agreement?.per_model; const agScore = _pm ? (_pm[idx]?.stance === 'agree' ? (agreement.consensus != null ? agreement.consensus : null) : _pm[idx]?.stance === 'partial' ? 65 : 30) : agreement?.scores?.[idx];
-          const scoreColor = agScore == null ? panel.color : agScore >= 70 ? "#39FF14" : agScore >= 50 ? "#F59E0B" : "#FF4444";
+          const stance=panelStance(agreement,panel);
+          const scoreColor=stance?stanceColor(stance):panel.color;
           const isLeft = idx % 2 === 0;
           const isTop  = idx < 2;
           return (
@@ -385,15 +365,14 @@ const DebateGrid = React.memo(function DebateGrid({ panels, agreement, prompt, s
               <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "5px 9px", background: `${panel.color}08`, borderBottom: `1px solid ${panel.color}1c`, flexShrink: 0 }}>
                 <div style={{ width: 5, height: 5, borderRadius: "50%", flexShrink: 0, background: panel.streaming ? panel.color : panel.error ? "#FF4444" : `${panel.color}66`, boxShadow: panel.streaming ? `0 0 6px ${panel.color}` : "none", animation: panel.streaming ? "orbPulse 1s ease-in-out infinite" : "none" }} />
                 <i className={`fa-solid ${panel.icon}`} style={{ fontSize: 9, color: panel.color, flexShrink: 0 }} />
-                <span style={{ fontSize: 10, fontWeight: 600, color: "rgba(255,255,255,0.82)", fontFamily: "'JetBrains Mono', monospace", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{panel.label}</span>
-                {agScore != null && panel.done && !panel.error && (
+                <span style={{ fontSize: 10, fontWeight: 600, color: "rgba(255,255,255,0.82)", fontFamily: "'JetBrains Mono', monospace", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={panel.modelUsed||panel.model}>{panel.label}{panel.modelUsed&&panel.modelUsed!==panel.model?` · ${panel.modelUsed}`:""}</span>
+                {stance && panel.done && !panel.error && (
                   <div style={{ display: "flex", alignItems: "center", gap: 3, padding: "1px 6px", borderRadius: 4, background: `${scoreColor}12`, border: `1px solid ${scoreColor}2e`, animation: "fadeSlideUp 0.35s ease", flexShrink: 0 }}>
-                    <span style={{ fontSize: 9.5, fontWeight: 700, color: scoreColor, fontFamily: "'JetBrains Mono', monospace" }}>{agScore}%</span>
-                    {agScore < 55 && <span style={{ fontSize: 7.5, color: scoreColor, letterSpacing: "0.07em", textTransform: "uppercase", marginLeft: 2 }}>diverges</span>}
+                    <span style={{ fontSize: 9.5, fontWeight: 700, color: scoreColor, fontFamily: "'JetBrains Mono', monospace" }}>{stance.toUpperCase()}</span>
                   </div>
                 )}
                 {panel.streaming && <span style={{ fontSize: 9, color: `${panel.color}bb`, animation: "cortexCursorBlink 0.8s ease-in-out infinite", flexShrink: 0 }}>▋</span>}
-                {panel.error && <span style={{ fontSize: 8, color: "#FF4444", fontFamily: "'JetBrains Mono', monospace", flexShrink: 0, letterSpacing: "0.06em" }}>FAILED</span>}
+                {panel.error && <span style={{ fontSize: 8, color: "#FF4444", fontFamily: "'JetBrains Mono', monospace", flexShrink: 0, letterSpacing: "0.06em" }}>{panelOutcome(panel)}</span>}
               </div>
               <div style={{ flex: 1, overflowY: "auto", padding: "8px 10px", fontSize: 12, lineHeight: 1.62, color: "rgba(255,255,255,0.78)" }}>
                 {!panel.content && panel.streaming && (
@@ -410,9 +389,9 @@ const DebateGrid = React.memo(function DebateGrid({ panels, agreement, prompt, s
           );
         })}
         {/* Final Verdict — spans both columns at the bottom of the desktop grid */}
-        {(synthesis != null || synthesisStreaming) && (
+        {(synthesisStatus!=="idle") && (
           <div style={{ gridColumn: "1 / -1", borderTop: "1px solid rgba(255,255,255,0.055)" }}>
-            <FinalVerdictCard synthesis={synthesis} streaming={synthesisStreaming} />
+            <FinalVerdictCard synthesis={synthesis} status={synthesisStatus} />
           </div>
         )}
       </div>
@@ -704,13 +683,10 @@ export default function AIChat({windowId}={}) {
   const [clarification, setClarification]   = useState(null);
   const [pendingMessage, setPendingMessage] = useState("");
   const [chatMode, setChatMode]             = useState("chat"); // "chat" | "web" | "research" | "debate"
-  const [debatePanels, setDebatePanels]     = useState(null);
-  const [debatePrompt, setDebatePrompt]     = useState("");
-  const [debateAgreement, setDebateAgreement] = useState(null);
-  const [debateSynthesis, setDebateSynthesis] = useState(null);
-  const [debateSynthesisStreaming, setDebateSynthesisStreaming] = useState(false);
-  const [hoveredMsgIdx, setHoveredMsgIdx]   = useState(null);
-  const [touchedMsgIdx, setTouchedMsgIdx]   = useState(null);
+  const chatModeRef=useRef(chatMode);
+  const chatModeVersionRef=useRef(0);
+  const [hoveredRow, setHoveredRow] = useState(null);
+  const [touchedRow, setTouchedRow] = useState(null);
   const touchTimerRef = useRef(null);
   const [relevantMemories, setRelevantMemories] = useState([]);
   const [showMemoryPanel, setShowMemoryPanel]   = useState(false);
@@ -728,13 +704,13 @@ export default function AIChat({windowId}={}) {
   const mountedRef = useRef(true);
   const abortRef  = useRef(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const tailScrollRef = useRef({ following: true, lastTop: 0, smooth: false });
   const regularRef = useRef(null);
   const sendAttemptRef = useRef(0);
   const inputRef  = useRef("");
+  const composerElRef = useRef(null);
   const sendRef   = useRef(null);
   const actionSubmissionRef = useRef(false);
-  const micBaseRef = useRef("");
-  const micInputSnapshotRef = useRef("");
 
   // ── Session management ─────────────────────────────────────────────────────
   const {
@@ -753,12 +729,14 @@ export default function AIChat({windowId}={}) {
     deleteSession,
     togglePin,
     duplicateSession,
-    autoTitle,
+    scheduleAutoTitle,
     touchSession,
     search: searchSessions,
   } = useChatSessions();
 
   const {messages,setMessages,getMessagesForSelection,historyStatus,retryHistory}=useChatHistory({activeSessionId,selectionVersion,inventoryStatus:sessionInventoryStatus,getHistorySelection});
+
+  const {debateView,startDebate,retireDebate}=useDebateRun({getHistorySelection,setMessages,models:DEBATE_MODELS,activeSessionId,selectionVersion,chatMode});
 
   const ownsRegular=useCallback(req=>!!req&&mountedRef.current&&regularRef.current===req&&
     req.selection.scope===getAuthToken()&&sameSelection(req.selection,getHistorySelection()),[getHistorySelection]);
@@ -793,15 +771,19 @@ export default function AIChat({windowId}={}) {
   const sessionIdRef = useRef(sessionId);
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
 
-  // Message count tracker for auto-title (fire after first exchange)
-  const msgCountRef = useRef(0);
-  const autoTitledRef = useRef(new Set());
   // Session bootstrap mutex — prevents double-creates when send() is called
   // rapidly before the first createSession() resolves.
   const sessionBootstrapRef = useRef(null);
 
-  // Cleanup touch-reveal timer on unmount
-  useEffect(() => () => { if (touchTimerRef.current) clearTimeout(touchTimerRef.current); }, []);
+  // Reveal belongs to this exact selection; never retain a previous conversation’s index.
+  useLayoutEffect(() => {
+    setHoveredRow(null);
+    setTouchedRow(null);
+    return () => {
+      if (touchTimerRef.current !== null) clearTimeout(touchTimerRef.current);
+      touchTimerRef.current = null;
+    };
+  }, [activeSessionId, selectionVersion]);
 
   const { openApp, closeWindow, focusWindow, minimize, windows, activeId, pushNotification } = useOS();
   const [activePersonaId, setActivePersonaIdState] = useState(() => getActivePersona().id);
@@ -810,25 +792,24 @@ export default function AIChat({windowId}={}) {
   useEffect(()=>cortexScheduler.subscribe(s=>setScheduledJobCount(s.jobs.length)),[]);
   const windowsRef    = useRef([]);
   const activeIdRef   = useRef(null);
-  const messagesRef   = useRef([]);
   useEffect(() => { windowsRef.current = windows; }, [windows]);
   useEffect(() => { activeIdRef.current = activeId; }, [activeId]);
   useEffect(() => { inputRef.current = input; }, [input]);
-  useEffect(() => { messagesRef.current = messages; }, [messages]);
   const sessionCtxRef = useRef({ lastUrl: null, lastApp: null });
   const typingBurstTimerRef = useRef(null); // P13: throttle typing-burst signals
 
-  // ── Context floor: messages before this index are excluded from history ──────
-  // Using a ref so send() always reads the latest value without re-creating itself.
-  const contextFloorRef = useRef(0);
-  const [contextFloor, setContextFloor] = useState(0);
+  // ── Context cutoff: exclude already-present rows for this verified selection ──
+  const contextCutoffRef = useRef(null);
+  const [contextCutoff, setContextCutoff] = useState(null);
 
   const clearContext = useCallback(() => {
-    const newFloor = messagesRef.current.length;
-    contextFloorRef.current = newFloor;
-    setContextFloor(newFloor);
+    const selection=getHistorySelection();
+    if(!selection?.id)return;
+    const cutoff=makeContextCutoff(selection,getMessagesForSelection(selection));
+    contextCutoffRef.current=cutoff;
+    setContextCutoff(cutoff);
     toast.success("Context cleared — fresh start", { duration: 2000 });
-  }, []);
+  }, [getHistorySelection,getMessagesForSelection]);
 
   // Derived model object
   const model = React.useMemo(() => {
@@ -836,82 +817,118 @@ export default function AIChat({windowId}={}) {
     return { provider, model: m };
   }, [modelValue]);
 
-  // ── Push-to-talk mic ────────────────────────────────────────────────────────
+  // ── Push-to-talk mic: explicit intent owns recognition and any scheduled resume ──
   const [isRecording, setIsRecording] = useState(false);
-  const micRecogRef   = useRef(null);
-  const micActiveRef  = useRef(false);
-  const startMicRef   = useRef(null);  // stable ref for auto-resume after AI response
-  const voiceModeRef  = useRef(false); // true = in voice conversation mode (auto-resume mic)
+  const micOwnerRef=useRef(null);
+  const voiceIntentRef=useRef(null);
+  const micResumeRef=useRef(null);
+  const startMicRef=useRef(null);
+  const currentVoiceIntent=useCallback(intent=>!!intent&&mountedRef.current&&voiceIntentRef.current===intent&&
+    intent.selection.scope===getAuthToken()&&sameSelection(intent.selection,getHistorySelection())&&
+    intent.modeVersion===chatModeVersionRef.current,[getHistorySelection]);
 
-  const startMic = useCallback(() => {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR || micActiveRef.current) return;
+  const clearMicResume=useCallback(()=>{
+    const job=micResumeRef.current;
+    micResumeRef.current=null;
+    if(job)clearTimeout(job.timer);
+  },[]);
 
-    // Interrupt any active AI response so the user can speak immediately
+  const stopVoice=useCallback((restoreDraft=false)=>{
+    const intent=voiceIntentRef.current,owner=micOwnerRef.current;
+    voiceIntentRef.current=null;
+    micOwnerRef.current=null;
+    clearMicResume();
+    // Do not let a browser's synchronous or delayed end/error handlers
+    // submit another message after explicit Stop or a selection transition.
+    if(owner){
+      const recognition=owner.recognition;
+      recognition.onresult=null;recognition.onend=null;recognition.onerror=null;
+      try{if(typeof recognition.abort==="function")recognition.abort();else recognition.stop?.();}catch{/* already stopped */}
+      if(mountedRef.current)setIsRecording(false);
+    }
+    if(restoreDraft&&mountedRef.current&&intent?.draft){
+      const {base,display}=intent.draft;
+      // Only discard the mic-owned additions; never replace a newer edit.
+      setInput(prev=>prev===display?base:prev);
+    }
+  },[clearMicResume]);
+
+  const startMic=useCallback((resumeIntent=null)=>{
+    const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+    if(!SR||!mountedRef.current||micOwnerRef.current)return;
+    let intent=resumeIntent;
+    if(intent){
+      if(!currentVoiceIntent(intent))return;
+      clearMicResume();
+    }else{
+      const selection=getHistorySelection();
+      if(!selection?.scope||selection.scope!==getAuthToken())return;
+      stopVoice(false);
+      intent={selection,modeVersion:chatModeVersionRef.current,draft:null};
+      voiceIntentRef.current=intent;
+    }
     abortRef.current?.abort();
-    voiceModeRef.current = true;
-
-    const r = new SR();
-    r.continuous      = false;
-    r.interimResults  = true;
-    r.lang            = "en-US";
-    r.maxAlternatives = 3;
-    micActiveRef.current = true;
-    micBaseRef.current = "";
-    micInputSnapshotRef.current = inputRef.current;
+    let recognition;
+    try{recognition=new SR();}catch{stopVoice(false);toast.error("Microphone could not start.");return;}
+    recognition.continuous=false;
+    recognition.interimResults=true;
+    recognition.lang="en-US";
+    recognition.maxAlternatives=3;
+    const owner={intent,recognition,base:inputRef.current,finalText:"",interim:""};
+    intent.draft={base:owner.base,display:owner.base};
+    micOwnerRef.current=owner;
+    const owns=()=>micOwnerRef.current===owner&&currentVoiceIntent(intent);
     setIsRecording(true);
 
-    r.onresult = (e) => {
-      let finalText = "";
-      let interim   = "";
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const res  = e.results[i];
-        const best = Array.from({ length: res.length }, (_, j) => res[j])
-          .reduce((a, b) => (a.confidence >= b.confidence ? a : b));
-        if (res.isFinal) finalText += normalizeTranscript(best.transcript, { browserUrl: window.location.href, activeAppId: "chat" });
-        else interim += best.transcript;
+    recognition.onresult=e=>{
+      if(!owns())return;
+      let finalText="",interim="";
+      for(let i=e.resultIndex;i<e.results.length;i++){
+        const res=e.results[i];
+        if(!res?.length)continue;
+        const best=Array.from({length:res.length},(_,j)=>res[j]).reduce((a,b)=>a.confidence>=b.confidence?a:b);
+        if(typeof best?.transcript!=="string")continue;
+        if(res.isFinal)finalText+=" "+normalizeTranscript(best.transcript,{browserUrl:window.location.href,activeAppId:"chat"});
+        else interim+=" "+best.transcript;
       }
-      if (finalText) {
-        micBaseRef.current = (micBaseRef.current ? micBaseRef.current + " " : "") + finalText.trim();
-      }
-      if (mountedRef.current) {
-        const preBase   = micInputSnapshotRef.current;
-        const committed = preBase
-          ? preBase + (micBaseRef.current ? " " + micBaseRef.current : "")
-          : micBaseRef.current;
-        const display = interim
-          ? committed + (committed ? " " : "") + interim
-          : committed;
-        setInput(display);
-      }
+      if(finalText.trim())owner.finalText=[owner.finalText,finalText.trim()].filter(Boolean).join(" ");
+      owner.interim=interim.trim();
+      const spoken=[owner.finalText,owner.interim].filter(Boolean).join(" ");
+      const display=[owner.base,spoken].filter(Boolean).join(" ");
+      intent.draft={base:owner.base,display};
+      setInput(display);
     };
-
-    r.onend = () => {
-      micActiveRef.current = false;
-      if (mountedRef.current) setIsRecording(false);
-      // Auto-submit recognized text — enables Gemini-Live-style continuous conversation.
-      // Use micBaseRef (final transcript) first, fall back to whatever is in the input field.
-      const transcribed = (micBaseRef.current || inputRef.current || "").trim();
-      if (transcribed && voiceModeRef.current && sendRef.current && mountedRef.current) {
-        sendRef.current(transcribed);
-      }
+    recognition.onend=()=>{
+      if(!owns())return;
+      micOwnerRef.current=null;
+      setIsRecording(false);
+      const spoken=[owner.finalText,owner.interim].filter(Boolean).join(" ").trim();
+      // A pre-existing typed draft is not consent to send it automatically.
+      // Natural voice-only capture keeps the existing conversational behavior.
+      if(!spoken||owner.base.trim()||!sendRef.current){stopVoice(false);return;}
+      setInput(spoken);
+      intent.draft={base:owner.base,display:spoken};
+      sendRef.current(spoken,{voiceIntent:intent});
     };
-    r.onerror = () => { micActiveRef.current = false; if (mountedRef.current) setIsRecording(false); };
+    recognition.onerror=()=>{if(owns())stopVoice(false);};
+    try{recognition.start();}
+    catch{if(owns()){stopVoice(false);toast.error("Microphone could not start.");}}
+  },[getHistorySelection,currentVoiceIntent,clearMicResume,stopVoice]);
 
-    micRecogRef.current = r;
-    r.start();
-  }, []);
-
-  const stopMic = useCallback(() => {
-    micRecogRef.current?.stop();
-    micActiveRef.current = false;
-    setIsRecording(false);
-  }, []);
-
-  const toggleMic = useCallback(() => {
-    if (isRecording) stopMic();
+  const toggleMic=useCallback(()=>{
+    if(micOwnerRef.current)stopVoice(false);
     else startMic();
-  }, [isRecording, startMic, stopMic]);
+  },[startMic,stopVoice]);
+  const changeChatMode=useCallback(mode=>{
+    if(chatModeRef.current!==mode){stopVoice(true);chatModeRef.current=mode;chatModeVersionRef.current+=1;}
+    if(mode!=="debate")retireDebate(false);
+    setChatMode(mode);
+  },[retireDebate,stopVoice]);
+
+  useLayoutEffect(()=>{
+    const intent=voiceIntentRef.current;
+    if(intent&&!currentVoiceIntent(intent))stopVoice(true);
+  },[activeSessionId,selectionVersion,chatMode,currentVoiceIntent,stopVoice]);
 
   // Clear ancillary conversation state on a verified selection transition.
   // The ownership hook loads/guards the transcript independently.
@@ -925,19 +942,19 @@ export default function AIChat({windowId}={}) {
     setStreaming(false);
     setStreamStatus(null);
     setActiveProvider(null);
-    contextFloorRef.current = 0;
-    setContextFloor(0);
-    msgCountRef.current = 0;
+    contextCutoffRef.current = null;
+    setContextCutoff(null);
   }, [activeSessionId,selectionVersion,ownsRegular,retireChangedSelection]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      stopVoice(false);
       retireRegular(regularRef.current);
       abortRef.current?.abort();
     };
-  }, [retireRegular]);
+  }, [retireRegular,stopVoice]);
 
   // ── Geolocation: fetch once on mount, cache 24h in localStorage ─────────────
   // Gives Cortex location context so answers are region-aware (e.g. India not Brazil)
@@ -975,47 +992,88 @@ export default function AIChat({windowId}={}) {
     );
   }, []);
 
-  // ── Scroll position tracker — shows "jump to bottom" when scrolled up ────────
+  // ── Follow-tail intent is sampled before content growth, not after it ──
+  useLayoutEffect(() => {
+    tailScrollRef.current = { following: true, lastTop: 0, smooth: false };
+    setShowScrollBottom(false);
+  }, [activeSessionId, selectionVersion]);
+
+  const scrollToLatest = useCallback(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const top = container.scrollTop;
+    tailScrollRef.current = {
+      following: true,
+      lastTop: top,
+      smooth: container.scrollHeight - top - container.clientHeight > 1,
+    };
+    setShowScrollBottom(false);
+    container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
+  }, []);
+
   useEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
     const onScroll = () => {
-      const distFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-      setShowScrollBottom(distFromBottom > 120);
+      const state = tailScrollRef.current;
+      const top = container.scrollTop;
+      const dist = container.scrollHeight - top - container.clientHeight;
+      if (dist <= 120) {
+        state.following = true;
+        if (dist <= 1) state.smooth = false;
+      } else if (!state.smooth || top < state.lastTop) {
+        // A manual move away from the bottom ends following. Forward
+        // intermediate events from an existing smooth scroll do not.
+        state.following = false;
+        state.smooth = false;
+      }
+      state.lastTop = top;
+      setShowScrollBottom(!state.following && dist > 120);
+    };
+    const onWheel = event => {
+      if (event.deltaY >= 0) return;
+      tailScrollRef.current.smooth = false;
+      tailScrollRef.current.following = false;
     };
     container.addEventListener("scroll", onScroll, { passive: true });
-    return () => container.removeEventListener("scroll", onScroll);
+    container.addEventListener("wheel", onWheel, { passive: true });
+    return () => {
+      container.removeEventListener("scroll", onScroll);
+      container.removeEventListener("wheel", onWheel);
+    };
   }, []);
 
-  // ── Auto-scroll to bottom when new content arrives (unless user scrolled up) ──
   useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
-    const distFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-    if (distFromBottom < 180) {
-      container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
-    }
-  }, [messages, streamStatus]);
+    if (tailScrollRef.current.following) scrollToLatest();
+  }, [messages, streamStatus, activeSessionId, selectionVersion, scrollToLatest]);
 
   // ── Visual viewport resize: scroll to bottom when mobile keyboard opens ───────
   // Only fires on touch devices and only when the chat input is focused.
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv || !("ontouchstart" in window)) return;
-    let inputFocused = false;
-    let rafId = null;
+    const inputEl = composerElRef.current;
+    if (!inputEl) return;
+    let inputFocused = document.activeElement === inputEl;
+    let frame = null;
+    const cancelFrame = () => {
+      const previous = frame;
+      frame = null;
+      if (previous) cancelAnimationFrame(previous.id);
+    };
     const onFocus = () => { inputFocused = true; };
-    const onBlur  = () => { inputFocused = false; };
-    const inputEl = document.querySelector("[data-testid='chat-input']");
-    if (inputEl) {
-      inputEl.addEventListener("focus", onFocus);
-      inputEl.addEventListener("blur",  onBlur);
-    }
+    const onBlur = () => { inputFocused = false; cancelFrame(); };
+    inputEl.addEventListener("focus", onFocus);
+    inputEl.addEventListener("blur", onBlur);
     const handle = () => {
       if (!inputFocused) return;
-      if (rafId) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
+      cancelFrame();
+      const job = { id: null };
+      frame = job;
+      job.id = requestAnimationFrame(() => {
+        if (frame !== job) return;
+        frame = null;
+        if (!inputFocused || composerElRef.current !== inputEl) return;
         const container = scrollContainerRef.current;
         if (!container) return;
         const dist = container.scrollHeight - container.scrollTop - container.clientHeight;
@@ -1025,19 +1083,23 @@ export default function AIChat({windowId}={}) {
     vv.addEventListener("resize", handle, { passive: true });
     return () => {
       vv.removeEventListener("resize", handle);
-      if (rafId) cancelAnimationFrame(rafId);
-      if (inputEl) {
-        inputEl.removeEventListener("focus", onFocus);
-        inputEl.removeEventListener("blur",  onBlur);
-      }
+      inputFocused = false;
+      cancelFrame();
+      inputEl.removeEventListener("focus", onFocus);
+      inputEl.removeEventListener("blur", onBlur);
     };
   }, []);
 
   const send = useCallback(async (forcedText, options = {}) => {
+    const voiceIntent=options.voiceIntent||null;
+    if(voiceIntent){if(!currentVoiceIntent(voiceIntent))return;}
+    else stopVoice(false);
     const rawText = typeof forcedText === "string" ? forcedText : input;
     if (!rawText.trim()) return;
 
     const text = rawText.trim();
+    const modeVersion=chatModeVersionRef.current;
+    if(chatModeRef.current!==chatMode)return;
     const sendScope = getAuthToken();
     const initialSelection=getHistorySelection();
     if(!sendScope||!initialSelection||initialSelection.scope!==sendScope){toast.error("Conversation is not ready. Try again.");return;}
@@ -1077,7 +1139,7 @@ export default function AIChat({windowId}={}) {
       }catch{currentSessionId=null;}
     }
     const selection=getHistorySelection();
-    if(!mountedRef.current||attempt!==sendAttemptRef.current||getAuthToken()!==sendScope)return;
+    if(!mountedRef.current||attempt!==sendAttemptRef.current||getAuthToken()!==sendScope||chatModeVersionRef.current!==modeVersion||chatModeRef.current!==chatMode)return;
     if(!selection?.id||selection.scope!==sendScope||selection.id!==currentSessionId||
        (bootstrap?selection.version!==initialSelection.version+1:!sameSelection(selection,initialSelection))){
       toast.error("Conversation could not be verified. Your message was not sent.");
@@ -1103,6 +1165,7 @@ export default function AIChat({windowId}={}) {
         return;
       }
       if(regularRef.current){retireRegular(regularRef.current);setStreaming(false);setStreamStatus(null);setActiveProvider(null);}
+      retireDebate(false);
       setInput("");
       setMessages((prev) => [
         ...prev,
@@ -1113,109 +1176,15 @@ export default function AIChat({windowId}={}) {
       return;
     }
 
-    // ── Debate mode — 4 models respond in parallel in a 2×2 grid ────────────
+    // ── Debate mode — existing four report slots, selection-owned lifecycle ──
     if (chatMode === "debate") {
       if(regularRef.current){retireRegular(regularRef.current);setStreaming(false);setStreamStatus(null);setActiveProvider(null);}
-      setInput("");
-      const ts = Date.now();
-      const debateSids = DEBATE_MODELS.map((_, i) => `debate-${ts}-${i}`);
-      setDebatePanels(DEBATE_MODELS.map((m) => ({ ...m, content: "", streaming: true, done: false, error: false })));
-      setDebatePrompt(text);
-      setDebateAgreement(null);
-      setDebateSynthesis(null);
-      setDebateSynthesisStreaming(false);
-      // Phase 8 fix: build conversation history so all models receive full context on follow-up turns.
-      // Mirror the same slice/filter/map as the standard chat path (contextFloorRef, last 20, 2000-char cap).
-      const debateHistory = messagesRef.current
-        .slice(contextFloorRef.current)
-        .filter((m) => m.content && !m.pending && !m.error)
+      setInput(prev=>prev===rawText?"":prev);
+      const debateHistory=afterContextClear(getMessagesForSelection(selection),selection,contextCutoffRef.current)
+        .filter(m=>m.content&&!m.pending&&!m.error)
         .slice(-20)
-        .map((m) => ({ role: m.role, content: String(m.content).slice(0, 2000) }));
-      // Phase 13: Sub-processor persona — cold, analytical, no quirky greetings
-      const DEBATE_SUBMODEL_SYSTEM =
-        "You are a sub-processor of Cortex, a hyper-intelligent OS from the year 3038. " +
-        "Maintain a cold, analytical, and highly precise tone. Do not use quirky personas or greetings. " +
-        "Deliver raw data, logic, and tactical analysis.";
-      DEBATE_MODELS.forEach((m, idx) => {
-        aiApi.chatStreamResilient(
-          { session_id: debateSids[idx], message: text, provider: m.preferred_provider, model: m.model, preferred_provider: m.preferred_provider, mode: "chat", system: DEBATE_SUBMODEL_SYSTEM, history: debateHistory },
-          (delta) => {
-            if (!mountedRef.current || ctrl.signal.aborted) return;
-            setDebatePanels((prev) => prev ? prev.map((p, i) => i === idx ? { ...p, content: p.content + delta } : p) : prev);
-          },
-          null, ctrl.signal, null, null, null
-        ).then(async () => {
-          if (!mountedRef.current) return;
-          let completedPanels = null;
-          setDebatePanels((prev) => {
-            if (!prev) return prev;
-            const next = prev.map((p, i) => i === idx ? { ...p, streaming: false, done: true } : p);
-            if (next.every((p) => p.done)) completedPanels = next;
-            return next;
-          });
-          if (completedPanels) {
-            const consensus = await computeSemanticConsensus(completedPanels, text);
-            if (mountedRef.current) setDebateAgreement(consensus);
-
-            // ── Phase 9: 5th autonomous synthesis request (Final Verdict) ──────
-            const successfulPanels = completedPanels.filter(p => !p.error && p.content);
-            if (successfulPanels.length >= 2 && mountedRef.current) {
-              setDebateSynthesis("");
-              setDebateSynthesisStreaming(true);
-              // Phase 13: Overmind synthesis persona — absolute authority, cold precision
-              const OVERMIND_SYSTEM =
-                "You are the primary Cortex Overmind. Synthesize these sub-processor reports. " +
-                "Speak with absolute authority, extreme intelligence, and cold precision. " +
-                "Provide the definitive final verdict.";
-              const synthesisPrompt =
-                `Sub-processors were queried on: "${text}"\n\n` +
-                successfulPanels.map(p => `Sub-Processor [${p.label}]:\n${p.content}`).join('\n\n') +
-                `\n\nSynthesize these reports. Resolve conflicts. Deliver the definitive final verdict with absolute authority.`;
-              let synthesisContent = "";
-              try {
-                await aiApi.chatStreamResilient(
-                  {
-                    session_id: `synthesis-${ts}`,
-                    message: synthesisPrompt,
-                    system: OVERMIND_SYSTEM,
-                    provider: "gemini",
-                    model: "gemini-2.5-flash",
-                    preferred_provider: "gemini",
-                    mode: "chat",
-                  },
-                  (delta) => {
-                    if (!mountedRef.current || ctrl.signal.aborted) return;
-                    synthesisContent += delta;
-                    setDebateSynthesis(synthesisContent);
-                  },
-                  null, ctrl.signal, null, null, null
-                );
-              } catch (_e) { /* synthesis failure is non-fatal */ }
-              if (mountedRef.current) {
-                setDebateSynthesisStreaming(false);
-
-                // ── Phase 10: Save full debate context to messages so follow-ups have memory ──
-                setMessages((prev) => [
-                  ...prev,
-                  { role: "user", content: text, ts },
-                  ...successfulPanels.map(p => ({
-                    role: "assistant",
-                    content: `[${p.label}]: ${p.content}`,
-                    ts,
-                  })),
-                  ...(synthesisContent
-                    ? [{ role: "assistant", content: `[Final Verdict]: ${synthesisContent}`, ts }]
-                    : []),
-                ]);
-              }
-            }
-          }
-        })
-        .catch(() => {
-          if (!mountedRef.current) return;
-          setDebatePanels((prev) => prev ? prev.map((p, i) => i === idx ? { ...p, streaming: false, done: true, error: true } : p) : prev);
-        });
-      });
+        .map(m=>({role:m.role,content:String(m.content).slice(0,2000)}));
+      void startDebate({selection,ctrl,text,history:debateHistory});
       return;
     }
 
@@ -1229,6 +1198,7 @@ export default function AIChat({windowId}={}) {
       return;
     }
 
+    retireDebate(false);
     retireRegular(regularRef.current);
     abortRef.current?.abort();
     const req={selection,ctrl,row:Symbol("assistant-stream"),sawContent:false};
@@ -1237,7 +1207,7 @@ export default function AIChat({windowId}={}) {
     setInput(prev=>prev===rawText?"":prev);
     setStreamStatus(null);
     setRelevantMemories([]);
-    if(bootstrap){contextFloorRef.current=0;setContextFloor(0);msgCountRef.current=0;}
+    if(bootstrap){contextCutoffRef.current=null;setContextCutoff(null);}
     setStreaming(true);
     setActiveProvider(null);
 
@@ -1318,11 +1288,9 @@ export default function AIChat({windowId}={}) {
           systemPrompt += `${i + 1}. [${m.category}] ${m.content}\n`;
         });
       }
-      // Build conversation history starting from the context floor (respects
-      // "Clear context" — messages before the floor are excluded).
-      const history = getMessagesForSelection(selection)
+      // Exclude cleared rows by identity even if earlier placeholders disappear.
+      const history = afterContextClear(getMessagesForSelection(selection),selection,contextCutoffRef.current)
         .filter(m=>m.streamRow!==req.row)
-        .slice(contextFloorRef.current)
         .filter((m) => m.content && !m.pending && !m.error)
         .slice(-20)
         .map((m) => ({ role: m.role, content: String(m.content).slice(0, 2000) }));
@@ -1405,15 +1373,10 @@ export default function AIChat({windowId}={}) {
       // ── Session bookkeeping ───────────────────────────────────────────────
       const sid = currentSessionId;
       if (liveRow(req)&&sid && sid !== FALLBACK_SESSION_ID) {
-        msgCountRef.current += 1;
-        // Touch session to update timestamp + preview
+        // Touch session to update timestamp + preview. The inventory owner
+        // schedules the existing default-title workflow and verifies its receipt.
         touchSession(sid, text);
-        // Auto-title after first user message, but only once per session
-        if (msgCountRef.current === 1 && !autoTitledRef.current.has(sid)) {
-          autoTitledRef.current.add(sid);
-          // Small delay so the DB has time to save the first message
-          setTimeout(() => {if(mountedRef.current&&getAuthToken()===sendScope&&sameSelection(selection,getHistorySelection()))autoTitle(sid);}, 1200);
-        }
+        scheduleAutoTitle(selection);
       }
     } catch (err) {
       if (err?.name === "AbortError"||!liveRegular(req)) return;
@@ -1435,24 +1398,31 @@ export default function AIChat({windowId}={}) {
           if(ctrl.signal.aborted&&!req.sawContent)setMessages(prev=>prev.filter(m=>m.streamRow!==req.row||m.role!=="assistant"));
           else patchRow(req,m=>({...m,content:req.sawContent?m.content:"",pending:false,error:!!m.error||(!ctrl.signal.aborted&&!req.sawContent)}));
         }
+        const resumeVoice=voiceIntent&&currentVoiceIntent(voiceIntent)&&!ctrl.signal.aborted&&req.sawContent&&!rowFor(req)?.error;
         regularRef.current=null;
         if(abortRef.current===ctrl)abortRef.current=null;
         setStreaming(false);
         setStreamStatus(null);
         setActiveProvider(null);
         playAIReady();
-        // Auto-resume listening after AI responds — continuous voice conversation.
-        // Only fires in voice mode and only when the stream wasn't manually aborted.
-        if (voiceModeRef.current && !ctrl.signal.aborted) {
-          setTimeout(() => {if(mountedRef.current&&voiceModeRef.current&&attempt===sendAttemptRef.current&&!regularRef.current&&getAuthToken()===sendScope&&sameSelection(selection,getHistorySelection()))startMicRef.current?.();}, 600);
-        }
+        // Only the still-current, explicitly started voice conversation may resume.
+        if(resumeVoice){
+          clearMicResume();
+          const job={timer:null};
+          micResumeRef.current=job;
+          job.timer=setTimeout(()=>{
+            if(micResumeRef.current!==job)return;
+            micResumeRef.current=null;
+            if(currentVoiceIntent(voiceIntent)&&attempt===sendAttemptRef.current&&!regularRef.current&&sameSelection(selection,getHistorySelection()))startMicRef.current?.(voiceIntent);
+          },600);
+        }else if(voiceIntent&&voiceIntentRef.current===voiceIntent)stopVoice(false);
       }
     }
     } finally {
       if (detectedActions.length) actionSubmissionRef.current = false;
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [input,model,chatMode,getHistorySelection,getMessagesForSelection,ownsRegular,liveRegular,liveRow,patchRow,retireRegular,rowFor,setMessages]);
+  }, [input,model,chatMode,getHistorySelection,getMessagesForSelection,ownsRegular,liveRegular,liveRow,patchRow,retireRegular,rowFor,setMessages,startDebate,retireDebate,currentVoiceIntent,clearMicResume,stopVoice,scheduleAutoTitle]);
 
   useEffect(() => { sendRef.current = send; }, [send]);
   useEffect(() => { startMicRef.current = startMic; }, [startMic]);
@@ -1484,7 +1454,7 @@ export default function AIChat({windowId}={}) {
 
   // ── Context memory bar state ──────────────────────────────────────────────
   const contextCount = Math.min(
-    messages.slice(contextFloor).filter((m) => m.content && !m.pending && !m.error).length,
+    afterContextClear(messages,getHistorySelection(),contextCutoff).filter((m) => m.content && !m.pending && !m.error).length,
     20
   );
   const userLocation = (() => {
@@ -1494,6 +1464,7 @@ export default function AIChat({windowId}={}) {
 
   // ── Session handlers ──────────────────────────────────────────────────────
   const handleNewChat = useCallback(async () => {
+    stopVoice(true);
     if(windowId)clearPaletteDraft(windowId);
     // Keep the current transcript until a new session is actually selected.
     try {
@@ -1501,29 +1472,29 @@ export default function AIChat({windowId}={}) {
     } catch {
       toast.error("New conversation could not be created.");
     }
-  }, [createSession,windowId]);
+  }, [createSession,windowId,stopVoice]);
 
   const handleSwitchSession = useCallback((sid) => {
     if (!switchSession(sid)) return false;
+    if(voiceIntentRef.current&&!currentVoiceIntent(voiceIntentRef.current))stopVoice(true);
     if (sid === sessionIdRef.current) return true;
     if(windowId)clearPaletteDraft(windowId);
     retireChangedSelection();
-    msgCountRef.current = 0;
     return true;
-  }, [switchSession,retireChangedSelection,windowId]);
+  }, [switchSession,retireChangedSelection,windowId,currentVoiceIntent,stopVoice]);
 
   const handleDeepSelect = useCallback(async(sid,scope,signal)=>{
     const previous=sessionIdRef.current;
     const selected=await selectDeepSession(sid,scope,signal);
     if(selected!==true)return selected;
     if(signal?.aborted||getAuthToken()!==scope||!isCurrentSelection(sid,scope))return null;
+    if(voiceIntentRef.current&&!currentVoiceIntent(voiceIntentRef.current))stopVoice(true);
     if(sid!==previous){
       if(windowId)clearPaletteDraft(windowId);
       retireChangedSelection();
-      msgCountRef.current=0;
     }
     return true;
-  },[selectDeepSession,isCurrentSelection,retireChangedSelection,windowId]);
+  },[selectDeepSession,isCurrentSelection,retireChangedSelection,windowId,currentVoiceIntent,stopVoice]);
 
   return (
     <div className="flex h-full w-full text-white overflow-hidden" data-testid="ai-chat-app">
@@ -1744,7 +1715,7 @@ export default function AIChat({windowId}={}) {
         </div>
         {/* ROW 2 on mobile / inline on desktop: Mode Switcher + desktop Model Selector + Persona chips */}
         <div className="flex items-center w-full md:w-auto gap-2">
-          <ModeSwitcher mode={chatMode} onChange={setChatMode} disabled={streaming} />
+          <ModeSwitcher mode={chatMode} onChange={changeChatMode} disabled={streaming} />
           {/* Model selector — desktop only, hidden on mobile */}
           <div className="hidden md:flex items-center gap-2">
             {activeProvider && <ActiveProviderBadge provider={activeProvider} prevProvider={prevProvider} />}
@@ -1906,12 +1877,16 @@ export default function AIChat({windowId}={}) {
             key={i}
             className={`flex ${m.role === "user" ? "justify-end cortex-msg-user" : "justify-start cortex-msg-ai"}`}
             style={{ animationDelay: `${Math.min(i * 0.03, 0.15)}s` }}
-            onMouseEnter={() => setHoveredMsgIdx(i)}
-            onMouseLeave={() => setHoveredMsgIdx(null)}
+            onMouseEnter={() => setHoveredRow(revealKey(m))}
+            onMouseLeave={() => setHoveredRow(prev => prev === revealKey(m) ? null : prev)}
             onTouchStart={() => {
-              if (touchTimerRef.current) clearTimeout(touchTimerRef.current);
-              setTouchedMsgIdx(i);
-              touchTimerRef.current = setTimeout(() => setTouchedMsgIdx(null), 2500);
+              if (touchTimerRef.current !== null) clearTimeout(touchTimerRef.current);
+              const key = revealKey(m);
+              setTouchedRow(key);
+              touchTimerRef.current = setTimeout(() => {
+                touchTimerRef.current = null;
+                setTouchedRow(prev => prev === key ? null : prev);
+              }, 2500);
             }}
           >
             {m.error ? (
@@ -2007,7 +1982,7 @@ export default function AIChat({windowId}={}) {
                   )}
 
                   {/* Action row — copy + regenerate, reveals on hover or tap via JS state */}
-                  {m.content && !m.pending && (hoveredMsgIdx === i || touchedMsgIdx === i) && (
+                  {m.content && !m.pending && (hoveredRow === revealKey(m) || touchedRow === revealKey(m)) && (
                     <div className="msg-actions-row flex justify-end gap-1 mt-2 -mb-1">
                       <RegenerateButton
                         onRegenerate={() => {
@@ -2041,7 +2016,7 @@ export default function AIChat({windowId}={}) {
                   />
                 )}
                 {/* Timestamp — fades in on hover or tap */}
-                {(hoveredMsgIdx === i || touchedMsgIdx === i) && formatMessageTime(m.ts) && (
+                {(hoveredRow === revealKey(m) || touchedRow === revealKey(m)) && formatMessageTime(m.ts) && (
                   <div style={{ fontSize: 9.5, color: "rgba(255,255,255,0.28)", marginTop: 3, paddingLeft: 4, fontFamily: "'JetBrains Mono',monospace", animation: "fadeSlideUp 0.15s ease" }}>
                     {formatMessageTime(m.ts)}
                   </div>
@@ -2063,13 +2038,13 @@ export default function AIChat({windowId}={}) {
                   {m.content}
                 </div>
                 {/* Copy button — reveals on hover or tap, aligned right to match bubble */}
-                {(hoveredMsgIdx === i || touchedMsgIdx === i) && m.content && (
+                {(hoveredRow === revealKey(m) || touchedRow === revealKey(m)) && m.content && (
                   <div className="flex justify-end mt-1 -mb-1">
                     <CopyButton text={m.content} />
                   </div>
                 )}
                 {/* Timestamp — fades in on hover or tap */}
-                {(hoveredMsgIdx === i || touchedMsgIdx === i) && formatMessageTime(m.ts) && (
+                {(hoveredRow === revealKey(m) || touchedRow === revealKey(m)) && formatMessageTime(m.ts) && (
                   <div style={{ fontSize: 9.5, color: "rgba(255,255,255,0.28)", marginTop: 3, textAlign: "right", paddingRight: 4, fontFamily: "'JetBrains Mono',monospace", animation: "fadeSlideUp 0.15s ease" }}>
                     {formatMessageTime(m.ts)}
                   </div>
@@ -2082,7 +2057,7 @@ export default function AIChat({windowId}={}) {
 
         {/* Phase 11: Active debate renders at the bottom of the continuous timeline */}
         {chatMode === "debate" && (
-          <DebateGrid panels={debatePanels} agreement={debateAgreement} prompt={debatePrompt} synthesis={debateSynthesis} synthesisStreaming={debateSynthesisStreaming} />
+          <DebateGrid panels={debateView?.panels} agreement={debateView?.agreement} prompt={debateView?.prompt} synthesis={debateView?.synthesis} synthesisStatus={debateView?.synthesisStatus||"idle"} phase={debateView?.phase} />
         )}
 
         <StatusPanel status={streamStatus} />
@@ -2093,7 +2068,7 @@ export default function AIChat({windowId}={}) {
       {/* Jump to bottom — floats inside messages area when user scrolls up */}
       {showScrollBottom && chatMode !== "debate" && (
         <button
-          onClick={() => scrollContainerRef.current?.scrollTo({ top: scrollContainerRef.current.scrollHeight, behavior: "smooth" })}
+          onClick={scrollToLatest}
           title="Jump to latest message"
           style={{
             position: "absolute",
@@ -2160,7 +2135,7 @@ export default function AIChat({windowId}={}) {
             }}
           >
             <i className="fa-solid fa-brain" style={{ fontSize: 10 }} />
-            <span>Using {relevantMemories.length} relevant {relevantMemories.length === 1 ? "memory" : "memories"}</span>
+            <span>{relevantMemories.length} relevant {relevantMemories.length === 1 ? "memory" : "memories"} · {disabledContext.has("memory") ? "excluded from next reply" : "enabled for next reply"}</span>
             <i className={"fa-solid fa-chevron-" + (showMemoryPanel ? "up" : "down")} style={{ fontSize: 8, marginLeft: "auto", opacity: 0.5 }} />
           </button>
           {showMemoryPanel && (
@@ -2258,7 +2233,7 @@ export default function AIChat({windowId}={}) {
       <PaletteDraftReview windowId={windowId} activeId={activeId} windows={windows}
         sessionId={sessionId} sessionLoading={sessionsLoading}
         busy={streaming||isRecording||!!clarification||!!pendingMessage} hasComposerText={input.length>0}
-        onSend={text=>{voiceModeRef.current=false;send(text);}} />
+        onSend={text=>send(text)} />
       {/* Input bar */}
       <div data-testid="ai-chat-input" className="pt-3 px-3 pb-input-safe border-t border-white/10 flex items-center gap-2 flex-shrink-0">
         {/* Mic button */}
@@ -2291,8 +2266,10 @@ export default function AIChat({windowId}={}) {
 
         <input
           data-testid="chat-input"
+          ref={composerElRef}
           value={input}
           onChange={(e) => {
+            stopVoice(false);
             setInput(e.target.value);
             // P13: throttled typing-burst signal (one per 10s) for cognitive load scoring
             if (!typingBurstTimerRef.current) {
@@ -2303,10 +2280,10 @@ export default function AIChat({windowId}={}) {
             }
           }}
           onKeyDown={(e) => {
+            // Enter can confirm an IME candidate rather than submit the draft.
+            if (e.nativeEvent?.isComposing || e.nativeEvent?.keyCode === 229) return;
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
-              if (isRecording) stopMic();
-              voiceModeRef.current = false; // manual keyboard send exits voice mode
               send();
             }
           }}
@@ -2322,7 +2299,7 @@ export default function AIChat({windowId}={}) {
 
         <button
           data-testid="chat-send"
-          onClick={() => { voiceModeRef.current = false; send(); }} // manual click exits voice mode
+          onClick={() => send()} // manual send exits voice intent
           disabled={streaming || !input.trim()}
           className="neon-btn primary !py-2 flex-shrink-0"
         >

@@ -252,7 +252,7 @@ export function SystemHealth() {
 
       {data?.time && (
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="text-right text-[10px] font-mono text-slate-600">
-          Backend sample: {new Date(data.time).toLocaleTimeString()} · Revision: {data.commit??"Unknown"}
+          Backend sample: <time dateTime={data.time}>{new Date(data.time).toLocaleString(undefined,{year:"numeric",month:"short",day:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit",timeZoneName:"short"})}</time> · Revision: {data.commit??"Unknown"}
         </motion.div>
       )}
     </div></MotionConfig>

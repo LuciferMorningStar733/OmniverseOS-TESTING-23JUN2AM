@@ -1,5 +1,5 @@
 import React from "react";
-import {fireEvent,render,screen,waitFor} from "@testing-library/react";
+import {fireEvent,render,screen,waitFor,within} from "@testing-library/react";
 import Analytics from "../apps/Analytics";
 import NeuralMatrix from "../apps/NeuralMatrix";
 import {analyticsActivity,workspaceHealth,memoryApi,getAuthToken} from "../lib/api";
@@ -138,4 +138,16 @@ test("Analytics and Neural Matrix discard previous account results and requests 
  act(()=>{getAuthToken.mockReturnValue(null);window.dispatchEvent(new Event("storage"));});
  expect(screen.queryByRole("button",{name:"Fresh account memory"})).not.toBeInTheDocument();
  expect(screen.getByText("UNAVAILABLE")).toBeInTheDocument();
+});
+
+test("activity heatmap exposes recorded zero, real counts and unknown dates accessibly",async()=>{
+ render(<Analytics/>);await waitFor(()=>expect(screen.getByRole("status")).toHaveTextContent("RECORDED"));
+ const group=()=>screen.getByRole("group",{name:"Daily retained record activity, UTC"});
+ expect(within(group()).getAllByRole("img")).toHaveLength(112);
+ expect(within(group()).getByRole("img",{name:"2026-12-30: 9 retained records"})).toHaveAttribute("title","2026-12-30: 9");
+ expect(within(group()).getByRole("img",{name:"2026-12-29: 0 retained records"})).toHaveAttribute("title","2026-12-29: 0");
+ const padding=group().querySelectorAll('[title="Outside snapshot"]');expect(padding.length).toBeGreaterThan(0);for(const el of padding)expect(el).toHaveAttribute("aria-hidden","true");
+ expect(within(group()).queryByRole("img",{name:"Outside snapshot"})).not.toBeInTheDocument();
+ const partial=makeSnapshot();partial.sources.messages="capped";partial.totals.messages=null;analyticsActivity.mockResolvedValueOnce(partial);fireEvent.click(screen.getByRole("button",{name:"Refresh"}));await waitFor(()=>expect(screen.getByRole("status")).toHaveTextContent("PARTIAL"));
+ expect(within(group()).getByRole("img",{name:"2026-12-30: activity unavailable"})).toHaveAttribute("title","2026-12-30: Unavailable");expect(within(group()).queryByRole("img",{name:"2026-12-30: 0 retained records"})).not.toBeInTheDocument();
 });

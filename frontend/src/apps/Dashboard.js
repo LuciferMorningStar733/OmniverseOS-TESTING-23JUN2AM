@@ -7,11 +7,12 @@ import { APP_META } from "../lib/appMeta";
 import { AreaChart, Area, ResponsiveContainer, Tooltip } from "recharts";
 
 // Session-only custom launch choices: never persist an account's preferences in a shared key.
+const QUICK_APP_LIMIT=10;
 const QUICK_APP_IDS_DEFAULT=["chat","image","notes","tasks","calendar","music","code","finance","analytics","memory"];
 let quickSession=null;
 function normalizeQuick(ids){
  const allowed=new Set(APP_META.filter(a=>a.id!=="settings").map(a=>a.id));
- return Array.isArray(ids)?[...new Set(ids.filter(x=>allowed.has(x)))].slice(0,10):QUICK_APP_IDS_DEFAULT;
+ return Array.isArray(ids)?[...new Set(ids.filter(x=>allowed.has(x)))].slice(0,QUICK_APP_LIMIT):QUICK_APP_IDS_DEFAULT;
 }
 function clearQuickApps(){quickSession=null;}
 function getQuickApps(scope){
@@ -279,7 +280,8 @@ function AIIntelligencePanel({totals,delay=0.44}){
 function AppPickerModal({ current, onSave, onClose }) {
   const [selected, setSelected] = useState(current);
   const allApps = APP_META.filter(a => a.id !== "settings");
-  const toggle = (id) => setSelected(s => s.includes(id) ? s.filter(x => x !== id) : [...s, id]);
+  const atLimit = selected.length >= QUICK_APP_LIMIT;
+  const toggle = (id) => setSelected(s => s.includes(id) ? s.filter(x => x !== id) : s.length < QUICK_APP_LIMIT ? [...s, id] : s);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4"
       style={{ background: "rgba(0,0,0,0.72)", backdropFilter: "blur(8px)" }} onClick={onClose}>
@@ -292,13 +294,15 @@ function AppPickerModal({ current, onSave, onClose }) {
           <div>
             <div className="mono-label text-[9px]">// Quick Launch</div>
             <h3 className="font-heading text-lg font-bold">Customize Apps</h3><p className="text-[10px] text-slate-400">Current account session only.</p>
+            <p aria-live="polite" className="text-[10px] text-slate-400">{selected.length} of {QUICK_APP_LIMIT} selected.{atLimit ? " Remove one to add another." : ""}</p>
           </div>
           <button onClick={onClose} className="neon-btn !py-1 !px-2.5"><i className="fa-solid fa-xmark text-xs" /></button>
         </div>
         <div className="p-4 grid grid-cols-4 gap-2 max-h-64 overflow-y-auto scrollbar-none">
           {allApps.map(app => (
             <motion.button key={app.id} onClick={() => toggle(app.id)} whileTap={{ scale: 0.9 }}
-              className="aspect-square rounded-xl flex flex-col items-center justify-center gap-1 relative"
+              aria-pressed={selected.includes(app.id)} disabled={atLimit && !selected.includes(app.id)}
+              className="aspect-square rounded-xl flex flex-col items-center justify-center gap-1 relative disabled:opacity-40 disabled:cursor-not-allowed"
               style={{ background: selected.includes(app.id) ? `${app.color}13` : "rgba(255,255,255,0.03)", border: selected.includes(app.id) ? `1px solid ${app.color}40` : "1px solid rgba(255,255,255,0.06)" }}>
               <i className={`fa-solid ${app.icon} text-sm`} style={{ color: app.color }} />
               <span className="text-[8px] font-mono text-slate-400 leading-none text-center px-1 truncate w-full">{app.name}</span>

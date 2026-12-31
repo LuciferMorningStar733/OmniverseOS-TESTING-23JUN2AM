@@ -75,7 +75,7 @@ function TaskCard({ task, cols, onMove, onDelete, busy }) {
             whileTap={{ scale: 0.92 }}
             onClick={() => onMove(task, col.id)}
             disabled={busy || !task.status_editable}
-            aria-label={`Move task to ${col.name}`}
+            aria-label={`Move task to ${col.name}: ${task.title}`}
             className="flex items-center gap-1 text-[11px] font-mono rounded-lg px-2.5 py-1.5 min-h-[36px] sm:min-h-0 focus:outline-none focus:ring-2 focus:ring-white/20"
             style={{
               color: col.color,

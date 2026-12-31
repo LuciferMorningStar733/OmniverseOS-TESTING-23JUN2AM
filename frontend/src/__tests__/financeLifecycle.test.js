@@ -54,3 +54,13 @@ test("user-entered goal only, negative progress clamped",async()=>{
  expect(screen.getByTestId("finance-target")).toHaveValue("100.00");
  expect(await screen.findByTestId("finance-goal-progress")).toHaveTextContent("0% of goal");
 });
+
+test("goal text distinguishes exceeded, exact and nearly reached targets",async()=>{
+ api.get.mockResolvedValue({data:[row("Synthetic income",150,"income")]});render(<Finance/>);await screen.findByText("Synthetic income");fireEvent.click(screen.getByRole("button",{name:"Goals"}));await screen.findByText("Progress Tracker");
+ const target=screen.getByTestId("finance-target"),progress=()=>screen.getByTestId("finance-goal-progress");
+ fireEvent.change(target,{target:{value:"100.00"}});expect(progress()).toHaveTextContent("150% of goal · exceeded by ₹50.00");
+ fireEvent.change(target,{target:{value:"150.00"}});expect(progress()).toHaveTextContent(/^100% of goal$/);
+ fireEvent.change(target,{target:{value:"150.01"}});expect(progress()).toHaveTextContent(/^Under 100% of goal$/);
+ fireEvent.change(target,{target:{value:"149.99"}});expect(progress()).toHaveTextContent("Over 100% of goal · exceeded by ₹0.01");
+ expect(api.post).not.toHaveBeenCalled();expect(api.delete).not.toHaveBeenCalled();expect(api.get).toHaveBeenCalledTimes(1);
+});

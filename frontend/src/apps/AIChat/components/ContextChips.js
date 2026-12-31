@@ -15,6 +15,7 @@ function Chip({ icon, label, accent, disabledState, onToggle, chipKey, title }) 
   return (
     <button
       onClick={() => onToggle(chipKey)}
+      aria-pressed={!dim}
       title={dim ? `${title || label} — click to include again` : `${title || label} — click × to exclude from next reply`}
       className="context-chip"
       style={{
@@ -42,16 +43,18 @@ function Chip({ icon, label, accent, disabledState, onToggle, chipKey, title }) 
 }
 
 export function ContextChips({ windows = [], activeId, relevantMemories = [], disabled = {}, onToggle }) {
+  // AIChat supplies a Set. Keep the legacy object form for standalone callers.
+  const isDisabled = key => disabled instanceof Set ? disabled.has(key) : Boolean(disabled?.[key]);
   const activeWin = windows.find(w => w.id === activeId) || null;
   const activeName = activeWin ? getAppName(activeWin.app) : null;
   const otherCount = Math.max(0, windows.length - (activeWin ? 1 : 0));
 
   const chips = [];
   if (activeName) {
-    chips.push({ key: "workspace", icon: "fa-square-caret-right", label: activeName, accent: CHIP_ACCENT.active.c, title: `Active app: ${activeName}` });
+    chips.push({ key: "workspace", icon: "fa-square-caret-right", label: activeName, accent: CHIP_ACCENT.active.c, title: `Active app: ${activeName} (all workspace context)` });
   }
   if (otherCount > 0) {
-    chips.push({ key: "workspace", icon: "fa-layer-group", label: `+${otherCount} open`, accent: CHIP_ACCENT.open.c, title: `${otherCount} other app${otherCount === 1 ? "" : "s"} open` });
+    chips.push({ key: "workspace", icon: "fa-layer-group", label: `+${otherCount} open`, accent: CHIP_ACCENT.open.c, title: `${otherCount} other app${otherCount === 1 ? "" : "s"} open (all workspace context)` });
   }
   if (relevantMemories.length > 0) {
     chips.push({ key: "memory", icon: "fa-brain", label: `${relevantMemories.length} ${relevantMemories.length === 1 ? "memory" : "memories"}`, accent: CHIP_ACCENT.memory.c, title: "Relevant long-term memories" });
@@ -94,8 +97,8 @@ export function ContextChips({ windows = [], activeId, relevantMemories = [], di
             layout
             initial={{ scale: 0.70, opacity: 0, y: 4 }}
             animate={{
-              scale: disabled[c.key] ? 0.94 : 1,
-              opacity: disabled[c.key] ? 0.55 : 1,
+              scale: isDisabled(c.key) ? 0.94 : 1,
+              opacity: isDisabled(c.key) ? 0.55 : 1,
               y: 0,
             }}
             exit={{ scale: 0.70, opacity: 0, y: 4 }}
@@ -114,7 +117,7 @@ export function ContextChips({ windows = [], activeId, relevantMemories = [], di
               label={c.label}
               accent={c.accent}
               title={c.title}
-              disabledState={Boolean(disabled[c.key])}
+              disabledState={isDisabled(c.key)}
               onToggle={onToggle}
             />
           </motion.div>

@@ -48,13 +48,13 @@ export default function ReminderPanel(){
     </div>
     {snapshot.proposals.map(p=><div key={p.operation_id} className="rounded-lg p-2 bg-cyan-900/20 mb-2">
       <div className="text-xs text-cyan-300">Unconfirmed Cortex proposal</div><div>{p.title}</div><div className="text-xs">{Math.round(p.delay_ms/1000)} seconds from confirmation · {p.recur}</div>
-      <button disabled={busy||Boolean(pending)} onClick={()=>{setPending(p);void submit(p);}} className="text-cyan-300 mr-3">Confirm reminder</button>
-      <button disabled={busy} onClick={()=>cortexScheduler.discardProposal(p.operation_id)} className="text-slate-400">Discard proposal</button>
+      <button disabled={busy||Boolean(pending)} aria-label={"Confirm reminder "+p.title} onClick={()=>{setPending(p);void submit(p);}} className="text-cyan-300 mr-3">Confirm reminder</button>
+      <button disabled={busy} aria-label={"Discard proposal "+p.title} onClick={()=>cortexScheduler.discardProposal(p.operation_id)} className="text-slate-400">Discard proposal</button>
     </div>)}
     {snapshot.status==="available"&&!snapshot.jobs.length&&<p className="text-xs text-slate-400">No active server reminders.</p>}
     {snapshot.jobs.map(job=><div key={job.id} className="rounded-lg p-2 bg-cyan-900/20 mb-2 flex gap-2 items-center">
       <i className="fa-solid fa-clock text-cyan-300"/><div className="flex-1 min-w-0"><div className="truncate">{job.title}</div><div className="text-xs text-slate-400">{job.status==="due"?"Due — awaiting acknowledgement":"Scheduled: "+new Date(job.due_ms).toLocaleString()} · {job.recur}</div></div>
-      {job.status==="due"&&<button disabled={busy} onClick={()=>void change(job,true)} className="text-cyan-300">Acknowledge</button>}
+      {job.status==="due"&&<button disabled={busy} aria-label={"Acknowledge reminder "+job.title} onClick={()=>void change(job,true)} className="text-cyan-300">Acknowledge</button>}
       <button disabled={busy} onClick={()=>void change(job,false)} className="text-red-300" aria-label={"Cancel reminder "+job.title}>Cancel</button>
     </div>)}
     {message&&<p role="status" className="text-xs text-slate-300 mt-2">{message}</p>}

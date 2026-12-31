@@ -18,14 +18,19 @@ const writeProject=(id,patch,scope)=>projectsApi.update(id,patch,scope);
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 function relTime(iso) {
-  if (!iso) return "";
-  const diff = Date.now() - new Date(iso).getTime();
+  if (iso == null || iso === "") return "Time not recorded";
+  if (typeof iso !== "string" && typeof iso !== "number") return "Timestamp unavailable";
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return "Timestamp unavailable";
+  const now = Date.now();
+  const diff = now - date.getTime();
+  if (diff < 0) return "Future timestamp · " + date.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
   const m = Math.floor(diff / 60_000);
   if (m < 1)  return "just now";
   if (m < 60) return `${m}m ago`;
   const h = Math.floor(m / 60);
   if (h < 24) return `${h}h ago`;
-  return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(date.getFullYear() !== new Date(now).getFullYear() ? { year: "numeric" } : {}) });
 }
 
 const PROJECT_COLORS = [

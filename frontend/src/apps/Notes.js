@@ -9,6 +9,25 @@ import { toast } from "sonner";
 const c = crud("notes");
 const writeNote = (id,patch,expectedAuthScope) => api.patch("/notes/"+encodeURIComponent(id),patch,{expectedAuthScope}).then(r=>r.data);
 
+// Count user-perceived characters rather than UTF-16 code units. Keep the
+// common ASCII path cheap; label bounded/older-engine fallbacks honestly.
+function noteCharacterCount(raw) {
+  const text=typeof raw==="string"?raw:"";
+  // Keep character feedback bounded even while editing an oversized draft.
+  if(text.length>16384)return {count:text.length,label:"UTF-16 units"};
+  if (/^[\x00-\x7F]*$/.test(text)&&!text.includes("\r\n")) return {count:text.length,label:"chars"};
+  if(typeof Intl!=="undefined"&&typeof Intl.Segmenter==="function"){
+    try{
+      let count=0;
+      for(const _ of new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(text))count++;
+      return {count,label:"chars"};
+    }catch{ /* older engine: fall back to code points, not grapheme claims */ }
+  }
+  let count=0;
+  for(const _ of text)count++;
+  return {count,label:"code points"};
+}
+
 const NOTE_COLORS = [
   { hex: "#00F0FF", label: "Cyan"    },
   { hex: "#FF003C", label: "Crimson" },
@@ -168,6 +187,7 @@ export default function Notes() {
   const wordCount = sel?.content
     ? sel.content.trim().split(/\s+/).filter(Boolean).length
     : 0;
+  const characterCount=useMemo(()=>noteCharacterCount(sel?.content),[sel?.content]);
 
   /* Writing samples for ghost writer — all notes except the one being edited.
      Stable reference: only rebuilds when the notes list or selected id changes. */
@@ -307,7 +327,7 @@ export default function Notes() {
                   {wordCount} {wordCount === 1 ? "word" : "words"}
                 </span>
                 <span className="text-[10px] font-mono text-slate-700">
-                  {sel.content?.length ?? 0} chars
+                  {characterCount.count} {characterCount.label}
                 </span>
               </div>
             </motion.div>

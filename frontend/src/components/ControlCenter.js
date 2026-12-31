@@ -104,6 +104,8 @@ export default function ControlCenter({ isOpen, onClose }) {
               </div>
               <input
                 type="range"
+                aria-label="Display brightness"
+                aria-valuetext={`${brightness}%`}
                 min={10}
                 max={100}
                 value={brightness}

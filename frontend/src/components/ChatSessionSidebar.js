@@ -137,6 +137,7 @@ const SessionRow = React.memo(function SessionRow({
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [focusTarget, setFocusTarget] = useState(null);
   const kebabRef = useRef(null);
   const rowRef   = useRef(null);
 
@@ -153,6 +154,11 @@ const SessionRow = React.memo(function SessionRow({
   return (
     <div
       ref={rowRef}
+      className="session-row"
+      onFocusCapture={e => setFocusTarget(e.target === kebabRef.current ? "kebab" : e.target.classList?.contains("session-select") ? "select" : "other")}
+      onBlurCapture={e => {
+        if (!e.relatedTarget?.nodeType || !e.currentTarget.contains(e.relatedTarget)) setFocusTarget(null);
+      }}
       style={{ position: "relative" }}
       onContextMenu={handleContextMenu}
     >
@@ -209,8 +215,23 @@ const SessionRow = React.memo(function SessionRow({
           }} />
         </div>
 
-        {/* Content */}
-        <div style={{ flex: 1, minWidth: 0 }}>
+        {/* Content — the selection target is separate from the options button and rename input. */}
+        <div
+          className={renaming ? undefined : "session-select"}
+          role={renaming ? undefined : "button"}
+          tabIndex={renaming ? undefined : 0}
+          aria-label={renaming ? undefined : session.title || "New Chat"}
+          aria-current={!renaming && isActive ? "true" : undefined}
+          onKeyDown={renaming ? undefined : e => {
+            if (e.target !== e.currentTarget || e.repeat || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              e.stopPropagation();
+              onSelect(session.session_id);
+            }
+          }}
+          style={{ flex: 1, minWidth: 0, outline: focusTarget === "select" ? "2px solid rgba(0,240,255,0.7)" : undefined, outlineOffset: 2 }}
+        >
           {renaming ? (
             <RenameInput
               initialValue={session.title || "New Chat"}
@@ -246,13 +267,17 @@ const SessionRow = React.memo(function SessionRow({
         {!renaming && (
           <button
             ref={kebabRef}
+            aria-label={`Conversation options for ${session.title || "New Chat"}`}
+            aria-expanded={menuOpen}
             onClick={(e) => { e.stopPropagation(); setMenuOpen((v) => !v); }}
             style={{
               width: 22, height: 22, flexShrink: 0,
               background: "transparent", border: "none",
               cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center",
               borderRadius: 6, color: "rgba(255,255,255,0.3)",
-              opacity: isActive || menuOpen ? 1 : 0,
+              opacity: isActive || menuOpen || focusTarget !== null ? 1 : 0,
+              outline: focusTarget === "kebab" ? "2px solid rgba(0,240,255,0.7)" : undefined,
+              outlineOffset: 2,
               transition: "opacity 0.15s, background 0.1s",
             }}
             onMouseEnter={(e) => {
@@ -282,9 +307,9 @@ const SessionRow = React.memo(function SessionRow({
         />
       )}
 
-      {/* Reveal kebab on hover via CSS */}
+      {/* Reveal this row’s kebab on hover or keyboard focus. */}
       <style>{`
-        div:hover .session-kebab { opacity: 1 !important; }
+        .session-row:hover .session-kebab { opacity: 1 !important; }
       `}</style>
     </div>
   );

@@ -297,6 +297,15 @@ function CalendarWorkspace({state}) {
   const upcoming=upcomingEvents(events,now).slice(0,3);
   const wk=weekStart(month), last=new Date(wk);last.setDate(wk.getDate()+6);
   const weekLabel=` ${localDateKey(wk)} – ${localDateKey(last)}`;
+  const startMonth=wk.toLocaleString("default",{month:"short"});
+  const endMonth=last.toLocaleString("default",{month:"short"});
+  const sameWeekYear=wk.getFullYear()===last.getFullYear();
+  const wrapCompactWeek=view==="week"&&(!sameWeekYear||wk.getMonth()!==last.getMonth());
+  const compactWeekLabel=sameWeekYear&&wk.getMonth()===last.getMonth()
+    ?`${wk.getDate()}–${last.getDate()} ${endMonth}`
+    :sameWeekYear
+      ?`${wk.getDate()} ${startMonth}–${last.getDate()} ${endMonth}`
+      :`${wk.getDate()} ${startMonth} ’${String(wk.getFullYear()).slice(-2)}–${last.getDate()} ${endMonth} ’${String(last.getFullYear()).slice(-2)}`;
 
   return (
     <div className="flex flex-col h-full text-white" data-testid="calendar-app"
@@ -306,7 +315,7 @@ function CalendarWorkspace({state}) {
       <div className="flex-shrink-0 px-3 sm:px-5 pt-3 pb-2.5" style={{ borderBottom:"1px solid rgba(255,255,255,0.06)" }}>
         <div className="flex items-center justify-between gap-2 flex-wrap">
           {/* Month Navigation Cluster */}
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+          <div className={`flex items-center gap-1.5 sm:gap-2 flex-1 ${wrapCompactWeek?"min-w-[min(190px,100%)] md:min-w-0":"min-w-0"}`}>
             <button
               onClick={()=>setMonth(navigate(month,view,-1))} disabled={view==="agenda"}
               aria-label={view==="week"?"Previous week":"Previous month"}
@@ -317,11 +326,11 @@ function CalendarWorkspace({state}) {
             </button>
             <h2
               aria-label={view==="week"?weekLabel:month.toLocaleString("default", { month: "long", year: "numeric" })}
-              className="font-heading font-black min-w-0 flex-1 text-center whitespace-nowrap overflow-hidden text-ellipsis px-1"
+              className={`font-heading font-black min-w-0 flex-1 text-center overflow-hidden text-ellipsis px-1 ${wrapCompactWeek?"whitespace-normal break-words md:whitespace-nowrap md:break-normal":"whitespace-nowrap"}`}
               style={{ fontSize: "clamp(13px, 3.8vw, 20px)", lineHeight: 1.2 }}
             >
               <span className="inline md:hidden">
-                {view==="week"?`${wk.getDate()}–${last.getDate()} ${last.toLocaleString("default",{month:"short"})}`:month.toLocaleString("default", { month: "short", year: "numeric" })}
+                {view==="week"?compactWeekLabel:month.toLocaleString("default", { month: "short", year: "numeric" })}
               </span>
               <span className="hidden md:inline">
                 {view==="week"?weekLabel:month.toLocaleString("default", { month: "long", year: "numeric" })}

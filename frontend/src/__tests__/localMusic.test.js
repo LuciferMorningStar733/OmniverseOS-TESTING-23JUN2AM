@@ -93,3 +93,13 @@ test("pause during pending play uses real paused state and ignores a stale playi
  fireEvent.click(screen.getByRole("button",{name:"Pause audio"}));expect(screen.getByRole("button",{name:"Play audio"})).toBeInTheDocument();
  await act(async()=>resolve());fireEvent.playing(el);expect(screen.getByRole("button",{name:"Play audio"})).toBeInTheDocument();
 });
+
+test("audio sliders expose meaningful accessible time and volume values",()=>{
+ render(<Music/>);add(audioFile());open("Silent fixture.wav");const el=screen.getByTestId("music-player");
+ const seek=screen.getByRole("slider",{name:"Seek audio"}),volume=screen.getByRole("slider",{name:"Audio volume"});
+ expect(seek).toBeDisabled();expect(volume).toBeDisabled();expect(seek).toHaveAttribute("aria-valuetext","Audio duration unavailable");expect(volume).toHaveAttribute("aria-valuetext","Audio volume unavailable");
+ metadata(el,{duration:130,currentTime:65});fireEvent.loadedMetadata(el);
+ expect(seek).toBeEnabled();expect(seek).toHaveAttribute("aria-valuetext","1:05 elapsed of 2:10");expect(seek).toHaveAttribute("max","130");expect(seek).toHaveValue("65");expect(volume).toHaveAttribute("aria-valuetext","100 percent");
+ el.currentTime=90;fireEvent.timeUpdate(el);expect(seek).toHaveAttribute("aria-valuetext","1:30 elapsed of 2:10");
+ fireEvent.change(volume,{target:{value:"42"}});expect(volume).toHaveAttribute("aria-valuetext","42 percent");expect(el.volume).toBeCloseTo(.42);expect(play).not.toHaveBeenCalled();
+});

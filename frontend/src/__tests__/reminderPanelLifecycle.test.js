@@ -14,7 +14,7 @@ test("actual Settings panel requires explicit confirmation, retains failed reque
  act(()=>{cortexScheduler.propose({title:"Study notes",delay_ms:60000,recur:"none"});});
  expect(screen.getByText("Study notes")).toBeInTheDocument();expect(api.post).not.toHaveBeenCalled();
  api.post.mockRejectedValueOnce(Error("offline"));
- fireEvent.click(screen.getByRole("button",{name:"Confirm reminder"}));await screen.findByText(/Save unconfirmed/);
+ fireEvent.click(screen.getByRole("button",{name:"Confirm reminder Study notes"}));await screen.findByText(/Save unconfirmed/);
  const req=api.post.mock.calls[0][1];
  const entry={...req,id:"server-id",created_ms:1000,due_ms:61000,status:"scheduled",last_ack_due:null};
  api.post.mockResolvedValueOnce({data:{schema:1,stored:true,server_ms:1000,entry}});api.get.mockResolvedValue(listing([entry]));
@@ -52,4 +52,27 @@ test("manual reminder form sends exact interval and recurrence after explicit bu
  fireEvent.click(screen.getByRole("button",{name:"Save reminder"}));await screen.findByText(/Saved by server/);
  expect(api.post.mock.calls[0][1]).toEqual({title:"Check draft",delay_ms:300000,recur:"weekly",operation_id:"fixture-op"});
  expect(screen.getByRole("button",{name:"Cancel reminder Check draft"})).toBeInTheDocument();
+});
+
+test("due reminder acknowledgement names identify their own records",async()=>{
+ const a={id:"due-a",title:"Review mock notes",created_ms:100,due_ms:900,recur:"none",status:"due"};
+ const b={id:"due-b",title:"Check mock draft",created_ms:100,due_ms:950,recur:"weekly",status:"due"};
+ const c={id:"scheduled-c",title:"Later mock task",created_ms:100,due_ms:5000,recur:"none",status:"scheduled"};
+ api.get.mockResolvedValue(listing([a,b,c]));await cortexScheduler.start();render(<ReminderPanel/>);
+ expect(screen.getByRole("button",{name:"Acknowledge reminder Review mock notes"})).toBeEnabled();
+ expect(screen.getByRole("button",{name:"Acknowledge reminder Check mock draft"})).toBeEnabled();
+ expect(screen.queryByRole("button",{name:"Acknowledge reminder Later mock task"})).not.toBeInTheDocument();
+ expect(screen.getByRole("button",{name:"Cancel reminder Review mock notes"})).toBeEnabled();
+ expect(screen.queryByRole("button",{name:"Acknowledge",exact:true})).not.toBeInTheDocument();
+ expect(api.post).not.toHaveBeenCalled();
+});
+
+test("proposed reminder controls identify their visible proposal without writes",async()=>{
+ api.get.mockResolvedValue(listing([]));await cortexScheduler.start();render(<ReminderPanel/>);
+ let serial=0;crypto.randomUUID=()=>"proposal-"+(++serial);act(()=>{cortexScheduler.propose({title:"Plan study",delay_ms:60000,recur:"none"});cortexScheduler.propose({title:"Pack bag",delay_ms:120000,recur:"none"});});
+ expect(screen.getByRole("button",{name:"Confirm reminder Plan study"})).toHaveTextContent("Confirm reminder");
+ expect(screen.getByRole("button",{name:"Confirm reminder Pack bag"})).toBeInTheDocument();
+ expect(screen.getByRole("button",{name:"Discard proposal Plan study"})).toHaveTextContent("Discard proposal");
+ const other=screen.getByRole("button",{name:"Discard proposal Pack bag"});act(()=>other.focus());expect(other).toHaveFocus();
+ expect(api.post).not.toHaveBeenCalled();expect(api.get).toHaveBeenCalledTimes(1);
 });

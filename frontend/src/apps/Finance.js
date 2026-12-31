@@ -136,6 +136,11 @@ function AIInsight({ text, type="info" }) {
 
 function GoalBar({ label, current, target, color }) {
   const pct = Math.max(0, Math.min((current/target)*100, 100));
+  const rounded = pct.toFixed(0);
+  const actualRounded = ((current/target)*100).toFixed(0);
+  const progressLabel = current>target
+    ? `${actualRounded==="100"?"Over 100":actualRounded}% of goal · exceeded by ${formatPaise(current-target)}`
+    : current<target&&rounded==="100" ? "Under 100% of goal" : `${rounded}% of goal`;
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between">
@@ -148,7 +153,7 @@ function GoalBar({ label, current, target, color }) {
           transition={{ duration:0.9, ease:[0.22,1,0.36,1], delay:0.2 }}
           style={{ background:`linear-gradient(90deg, ${color}, ${color}80)`, boxShadow:`0 0 8px ${color}40` }}/>
       </div>
-      <div data-testid="finance-goal-progress" className="text-[10px] font-mono text-slate-600">{pct.toFixed(0)}% of goal</div>
+      <div data-testid="finance-goal-progress" className="text-[10px] font-mono text-slate-600">{progressLabel}</div>
     </div>
   );
 }

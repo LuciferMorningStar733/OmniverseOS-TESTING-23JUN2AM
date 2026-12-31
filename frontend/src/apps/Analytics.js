@@ -79,7 +79,7 @@ function ActivityHeatmap({data}) {
   const col = (v) => v===null ? "rgba(148,163,184,0.13)" : v===0 ? "rgba(255,255,255,0.04)" : `rgba(0,240,255,${0.15+v/maxV*0.75})`;
   return (
     <div>
-      <div className="flex gap-0.5">
+      <div className="flex gap-0.5" role="group" aria-label="Daily retained record activity, UTC">
         <div className="flex flex-col gap-0.5 mr-1">
           {["Su","Mo","Tu","We","Th","Fr","Sa"].map(d=>(
             <div key={d} style={{ height:10, fontSize:8, fontFamily:"monospace", color:"rgba(255,255,255,0.2)", lineHeight:"10px" }}>{d}</div>
@@ -88,7 +88,7 @@ function ActivityHeatmap({data}) {
         {Array.from({ length:weeks }).map((_,w)=>(
           <div key={w} className="flex flex-col gap-0.5">
             {Array.from({ length:days }).map((_,d)=>(
-              <div key={d} title={cells[w*days+d].date ? cells[w*days+d].date+": "+(cells[w*days+d].value ?? "Unavailable") : "Outside snapshot"} style={{ width:10, height:10, borderRadius:2, background:col(cells[w*days+d].value) }} />
+              <div key={d} role={cells[w*days+d].date ? "img" : undefined} aria-label={cells[w*days+d].date ? cells[w*days+d].date+": "+(cells[w*days+d].value===null ? "activity unavailable" : cells[w*days+d].value+" retained records") : undefined} aria-hidden={cells[w*days+d].date ? undefined : true} title={cells[w*days+d].date ? cells[w*days+d].date+": "+(cells[w*days+d].value ?? "Unavailable") : "Outside snapshot"} style={{ width:10, height:10, borderRadius:2, background:col(cells[w*days+d].value) }} />
             ))}
           </div>
         ))}

@@ -16,9 +16,10 @@ import { formatTime } from "../lib/utils";
 function formatDay(iso) {
   const d = new Date(iso);
   const now = new Date();
-  const diff = Math.floor((now - d) / 86_400_000);
-  if (diff === 0) return "Today";
-  if (diff === 1) return "Yesterday";
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === now.toDateString()) return "Today";
+  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
   return d.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
 }
 
@@ -264,7 +265,7 @@ export default function TimelineApp() {
     const groups = new Map();
     for (const e of filteredEvents) {
       const key = dayKey(e._ts);
-      if (!groups.has(key)) groups.set(key, { label: formatDay(e.created_at), events: [] });
+      if (!groups.has(key)) groups.set(key, { key, label: formatDay(e.created_at), events: [] });
       groups.get(key).events.push(e);
     }
     return Array.from(groups.values());
@@ -343,7 +344,7 @@ export default function TimelineApp() {
           <AnimatePresence>
             {dayGroups.map((group, i) => (
               <motion.div
-                key={group.label}
+                key={group.key}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 transition={{ delay: i * 0.04 }}

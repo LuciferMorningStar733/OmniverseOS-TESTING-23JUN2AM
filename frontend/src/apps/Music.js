@@ -199,7 +199,7 @@ function AudioPlayer({row,scope,shuffle,toggleShuffle,many,onPrev,onNext}){
   {ready&&state.message&&<p role="status" className="text-xs text-amber-200">{state.message}</p>}
   {ready&&state.buffering&&<p role="status" className="text-xs text-slate-400">Buffering local audio…</p>}
   <div className="w-full glass rounded-xl border border-white/10 p-3">
-   <div className="flex items-center gap-2"><input type="range" aria-label="Seek audio" min="0" max={state.duration||1} step=".1" value={state.time} disabled={!ready} onChange={seek} className="w-full h-1 accent-cyan-300"/><span className="text-[10px] font-mono tabular-nums shrink-0">{formatAudioTime(ready?state.time:null)} / {formatAudioTime(state.duration)}</span></div>
+   <div className="flex items-center gap-2"><input type="range" aria-label="Seek audio" aria-valuetext={ready?formatAudioTime(state.time)+" elapsed of "+formatAudioTime(state.duration):"Audio duration unavailable"} min="0" max={state.duration||1} step=".1" value={state.time} disabled={!ready} onChange={seek} className="w-full h-1 accent-cyan-300"/><span className="text-[10px] font-mono tabular-nums shrink-0">{formatAudioTime(ready?state.time:null)} / {formatAudioTime(state.duration)}</span></div>
    <div className="flex justify-center items-center gap-4 mt-4">
     <motion.button whileTap={reduced?{}:{scale:.85}} className={control} disabled={!many} aria-label="Previous track" onClick={onPrev}><i aria-hidden="true" className="fa-solid fa-backward-step"/></motion.button>
     <motion.button whileTap={reduced?{}:{scale:.88}} className="w-11 h-11 bg-cyan-300 text-black rounded-full shadow-lg hover:brightness-110 disabled:opacity-40" data-testid="play-toggle" disabled={!ready} aria-label={active?"Pause audio":"Play audio"} onClick={toggle}>
@@ -207,7 +207,7 @@ function AudioPlayer({row,scope,shuffle,toggleShuffle,many,onPrev,onNext}){
     </motion.button>
     <motion.button whileTap={reduced?{}:{scale:.85}} className={control} disabled={!many} aria-label="Next track" onClick={onNext}><i aria-hidden="true" className="fa-solid fa-forward-step"/></motion.button>
    </div>
-   <div className="flex items-center gap-2 mt-3"><i aria-hidden="true" className="fa-solid fa-volume-low text-slate-500 text-xs"/><input type="range" aria-label="Audio volume" min="0" max="100" value={Math.round(state.volume*100)} disabled={!ready} onChange={volume} className="flex-1 h-1 accent-cyan-300"/><span className="text-xs text-slate-400">{Math.round(state.volume*100)}%</span></div>
+   <div className="flex items-center gap-2 mt-3"><i aria-hidden="true" className="fa-solid fa-volume-low text-slate-500 text-xs"/><input type="range" aria-label="Audio volume" aria-valuetext={ready?Math.round(state.volume*100)+" percent":"Audio volume unavailable"} min="0" max="100" value={Math.round(state.volume*100)} disabled={!ready} onChange={volume} className="flex-1 h-1 accent-cyan-300"/><span className="text-xs text-slate-400">{Math.round(state.volume*100)}%</span></div>
    <div className="flex justify-center gap-2 mt-3"><button className={control} aria-pressed={shuffle} onClick={toggleShuffle} disabled={!many}><i aria-hidden="true" className="fa-solid fa-shuffle"/>Shuffle next</button><button className={control} aria-pressed={state.repeat} onClick={repeat} disabled={!ready}><i aria-hidden="true" className="fa-solid fa-repeat"/>Repeat track</button></div>
    <p className="text-center text-[10px] text-slate-500 mt-2">Previous/next opens a track paused. Repeat plays this track again only if enabled.</p>
   </div>

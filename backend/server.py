@@ -1522,6 +1522,7 @@ async def update_session(session_id: str, req: ChatSessionUpdateReq, user=Depend
     patch: dict = {"updated_at": now_iso()}
     if req.title is not None:
         patch["title"] = req.title.strip() or "New Chat"
+        patch["title_source"] = "manual"
     if req.pinned is not None:
         patch["pinned"] = req.pinned
     result = await db.chat_sessions.find_one_and_update(
@@ -1604,16 +1605,34 @@ async def save_session_messages(session_id: str, req: BulkMessagesReq, user=Depe
 
 @api.post("/ai/sessions/{session_id}/auto-title")
 async def auto_title_session(session_id: str, user=Depends(get_current_user)):
-    """Generate and set a title from the first user message in the session."""
+    """Generate a title only for an existing untouched default-titled chat."""
     uid = user["id"]
+    if not _canonical_chat_id(session_id):
+        raise HTTPException(404, "Chat not found")
+    scope = {**_chat_session_scope(uid), "session_id": session_id}
+    rows = await db.chat_sessions.find(
+        scope, {"_id": 0, "id": 1, "session_id": 1, "title": 1, "title_source": 1}
+    ).limit(2).to_list(2)
+    if len(rows) != 1 or not isinstance(rows[0].get("id"), str) or not rows[0]["id"]:
+        raise HTTPException(404, "Chat not found")
+    original = rows[0]
+    source = original.get("title_source")
+    if original.get("title") != "New Chat" or source not in (None, "default"):
+        return {"session_id": session_id, "applied": False}
+
     first_msg = await db.chat_messages.find_one(
         {"user_id": uid, "session_id": session_id, "role": "user"},
         {"_id": 0},
         sort=[("created_at", 1)],
     )
-    if not first_msg:
+    if not first_msg or not isinstance(first_msg.get("content"), str) or not first_msg["content"].strip():
         raise HTTPException(404, "No messages found")
-    content = first_msg.get("content", "")[:300]
+    # Recheck before invoking the existing generator. Never generate for a
+    # deleted or manually titled chat, even if the earlier read was valid.
+    expected = {**scope, "id": original["id"], "title": "New Chat", "title_source": source}
+    if not await db.chat_sessions.find_one(expected, {"_id": 0, "id": 1}):
+        return {"session_id": session_id, "applied": False}
+    content = first_msg["content"][:300]
     try:
         raw_title = await ai_service.generate_once(
             "gemini-2.5-flash",
@@ -1624,12 +1643,22 @@ async def auto_title_session(session_id: str, user=Depends(get_current_user)):
         title = (raw_title or content[:60]).strip().strip('"').strip("'") or "New Chat"
     except Exception:
         title = content[:60].strip() or "New Chat"
-    await db.chat_sessions.update_one(
-        {"user_id": uid, "session_id": session_id},
-        {"$set": {"title": title, "updated_at": now_iso()}},
-        upsert=True,
+    title = title[:120].strip() or "New Chat"
+    # Compare-and-set after generation; never resurrect a deleted chat or
+    # overwrite a manual rename, including a manual rename to "New Chat".
+    stamp = now_iso()
+    result = await db.chat_sessions.find_one_and_update(
+        expected,
+        {"$set": {"title": title, "title_source": "auto", "updated_at": stamp}},
+        return_document=True,
+        projection={"_id": 0, "id": 1, "session_id": 1, "title": 1, "title_source": 1, "updated_at": 1},
     )
-    return {"session_id": session_id, "title": title}
+    if not result:
+        return {"session_id": session_id, "applied": False}
+    if result.get("session_id") != session_id or result.get("id") != original["id"] or result.get("title") != title or result.get("title_source") != "auto" or result.get("updated_at") != stamp:
+        raise HTTPException(503, "Title update could not be confirmed")
+    return {"session_id": session_id, "title": title, "title_source": "auto", "updated_at": result["updated_at"], "applied": True}
+
 
 # ---------- Routes: AI Image Generation ----------
 
@@ -2201,7 +2230,7 @@ def _chat_session_scope(uid):
     return {"user_id": uid, "$or": [{"app_type": "chat"}, {"app_type": {"$exists": False}}]}
 
 
-_CHAT_SEARCH_FIELDS = {"_id": 0, "session_id": 1, "title": 1, "updated_at": 1, "pinned": 1}
+_CHAT_SEARCH_FIELDS = {"_id": 0, "session_id": 1, "title": 1, "updated_at": 1, "pinned": 1, "title_source": 1}
 
 
 def _chat_search_summary(row):
@@ -2217,7 +2246,11 @@ def _chat_search_summary(row):
     pinned = row.get("pinned", False)
     if not isinstance(pinned, bool):
         return None
-    return {"session_id": sid, "title": title, "updated_at": ts, "pinned": pinned, "app_type": "chat"}
+    summary = {"session_id": sid, "title": title, "updated_at": ts, "pinned": pinned, "app_type": "chat"}
+    source = row.get("title_source")
+    if isinstance(source, str):
+        summary["title_source"] = source
+    return summary
 
 
 @api.get("/ai/sessions/{session_id}")

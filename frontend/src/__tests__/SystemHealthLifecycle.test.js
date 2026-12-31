@@ -60,3 +60,30 @@ test("previous account's rendered number is unmounted before a new count-up",asy
  workspaceHealth.mockResolvedValueOnce(sample(31));change("B");await screen.findByText("31");
  expect(count("Notes")).not.toBe(old);expect(old).not.toBeInTheDocument();expect(count("Notes")).toHaveTextContent("31");
 });
+
+const sampleDateLabel=timestamp=>new Date(timestamp).toLocaleString(undefined,{year:"numeric",month:"short",day:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit",timeZoneName:"short"});
+test("backend sample shows local calendar date, year, clock and zone, not time alone",async()=>{
+ const timestamp="2025-12-31T23:45:12Z";
+ workspaceHealth.mockResolvedValueOnce({...sample(),timestamp});
+ render(<SystemHealth/>);
+ const footer=await screen.findByText(/Backend sample:/);
+ expect(footer).toHaveTextContent("Backend sample: "+sampleDateLabel(timestamp));
+ expect(footer).toHaveTextContent("Revision: Unknown");
+ expect(workspaceHealth).toHaveBeenCalledTimes(1);
+});
+test("refresh distinguishes separate backend sample days with the same clock time",async()=>{
+ const first="2025-12-31T00:00:00Z",second="2026-01-01T00:00:00Z";
+ workspaceHealth.mockResolvedValueOnce({...sample(),timestamp:first}).mockResolvedValueOnce({...sample(),timestamp:second});
+ render(<SystemHealth/>);
+ const footer=await screen.findByText(/Backend sample:/);
+ expect(footer).toHaveTextContent(sampleDateLabel(first));
+ fireEvent.click(screen.getByRole("button",{name:"Refresh"}));
+ await waitFor(()=>expect(screen.getByText(/Backend sample:/)).toHaveTextContent(sampleDateLabel(second)));
+ expect(screen.getByText(/Backend sample:/)).not.toHaveTextContent(sampleDateLabel(first));
+});
+test("invalid sample timestamp remains absent rather than inventing a measurement time",async()=>{
+ workspaceHealth.mockResolvedValueOnce({...sample(),timestamp:"not a timestamp"});
+ render(<SystemHealth/>);await screen.findByText("Ping reachable");
+ expect(screen.queryByText(/Backend sample:/)).not.toBeInTheDocument();
+ expect(screen.queryByText(/Invalid Date/)).not.toBeInTheDocument();
+});

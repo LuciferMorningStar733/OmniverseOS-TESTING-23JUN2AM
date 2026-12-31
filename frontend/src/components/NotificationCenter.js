@@ -150,6 +150,7 @@ function NotifCard({ n, onDismiss, openApp, setNotifOpen }) {
       <button
         onClick={() => onDismiss(n.id)}
         title="Dismiss"
+        aria-label={typeof n.title === "string" && n.title.trim() ? `Dismiss notification: ${n.title}` : "Dismiss notification"}
         style={{
           position: "absolute", top: 8, right: 8,
           width: 20, height: 20,
@@ -248,6 +249,7 @@ export default function NotificationCenter() {
                   </button>
                 )}
                 <button
+                  aria-label="Close notifications"
                   onClick={() => setNotifOpen(false)}
                   style={{
                     width: 26, height: 26, display: "flex", alignItems: "center", justifyContent: "center",

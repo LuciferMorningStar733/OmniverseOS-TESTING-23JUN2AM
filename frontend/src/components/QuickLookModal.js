@@ -83,11 +83,11 @@ export default function QuickLookModal() {
               <i className="fa-solid fa-file-lines" style={{ color: "#00F0FF", fontSize: 16 }} />
               <div>
                 <div style={{ fontSize: 14, fontWeight: 700, fontFamily: "'Outfit', sans-serif" }}>{activeItem.name}</div>
-                <div style={{ fontSize: 10, fontFamily: "monospace", color: "rgba(255,255,255,0.4)" }}>{activeItem.type} · {activeItem.size}</div>
+                <div style={{ fontSize: 10, fontFamily: "monospace", color: "rgba(255,255,255,0.4)" }}>Markdown example · Not a workspace file</div>
               </div>
             </div>
             <span style={{ fontSize: 9, fontFamily: "monospace", color: "#00F0FF", padding: "2px 8px", borderRadius: 4, background: "rgba(0,240,255,0.1)", border: "1px solid rgba(0,240,255,0.25)" }}>
-              QUICK LOOK (SPACEBAR)
+              SAMPLE PREVIEW
             </span>
           </div>
 
@@ -110,6 +110,8 @@ export default function QuickLookModal() {
             {activeItem.content}
           </div>
 
+          <div style={{ fontSize: 10, fontFamily: "monospace", color: "rgba(255,255,255,0.55)" }}>Illustrative text, not measured system performance.</div>
+
           {/* Footer controls */}
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingTop: 4 }}>
             <span style={{ fontSize: 10, fontFamily: "monospace", color: "rgba(255,255,255,0.3)" }}>Press Spacebar or ESC to dismiss</span>
@@ -129,7 +131,7 @@ export default function QuickLookModal() {
                 cursor: "pointer",
               }}
             >
-              Open in Files
+              Open Files
             </button>
           </div>
         </motion.div>

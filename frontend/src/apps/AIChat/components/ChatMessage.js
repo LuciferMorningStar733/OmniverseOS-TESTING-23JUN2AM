@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback, useEffect } from "react";
+import React, { useState, useRef, useCallback, useLayoutEffect } from "react";
 import MarkdownRenderer from "../../../components/MarkdownRenderer";
 import AITelemetryIndicator from "../../../components/AITelemetryIndicator";
 import { toast } from "sonner";
@@ -6,35 +6,54 @@ import { toast } from "sonner";
 export function CopyButton({ text, label = "Copy" }) {
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef(null);
+  const copyAttemptRef = useRef(0);
 
-  useEffect(() => () => { if (copyTimerRef.current) clearTimeout(copyTimerRef.current); }, []);
-
-  const handleCopy = useCallback(() => {
-    if (!text) return;
-    const resetAfter = () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
+  useLayoutEffect(() => {
+    setCopied(false);
+    return () => {
+      copyAttemptRef.current += 1;
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
     };
-    navigator.clipboard.writeText(text).then(() => {
-      setCopied(true);
-      toast.success("Copied!", { duration: 1500, style: { fontSize: 13 } });
-      resetAfter();
-    }).catch(() => {
+  }, [text]);
+
+  const handleCopy = useCallback(async () => {
+    if (!text) return;
+    const attempt = ++copyAttemptRef.current;
+    const live = () => copyAttemptRef.current === attempt;
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = null;
+    setCopied(false);
+    let modern = false;
+    let success = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      modern = true;
+      success = true;
+    } catch {
+      // A retired click must not start another clipboard operation.
+      if (!live()) return;
+      let el = null;
       try {
-        const el = document.createElement("textarea");
+        el = document.createElement("textarea");
         el.value = text;
         el.style.position = "fixed";
         el.style.opacity = "0";
         document.body.appendChild(el);
         el.select();
-        document.execCommand("copy");
-        document.body.removeChild(el);
-        setCopied(true);
-        resetAfter();
-      } catch {
-        toast.error("Copy failed");
-      }
-    });
+        success = document.execCommand("copy") === true;
+      } catch { /* an unavailable or refused copy is not success */ }
+      finally { el?.remove(); }
+    }
+    if (!live()) return;
+    if (!success) { toast.error("Copy failed"); return; }
+    setCopied(true);
+    if (modern) toast.success("Copied!", { duration: 1500, style: { fontSize: 13 } });
+    copyTimerRef.current = setTimeout(() => {
+      if (!live()) return;
+      copyTimerRef.current = null;
+      setCopied(false);
+    }, 2000);
   }, [text]);
 
   return (

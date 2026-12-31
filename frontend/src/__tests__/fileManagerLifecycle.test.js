@@ -118,3 +118,16 @@ test("root pagination loads additional real rows without pretending the first pa
   expect(workspaceFiles.list).toHaveBeenCalledWith(root,100);
   expect(screen.queryByRole("button",{name:"Load more records"})).not.toBeInTheDocument();
 });
+
+test("File Manager identifies a selected item outside the current filter",async()=>{
+ workspaceFiles.list.mockResolvedValue(listing(root,[folder,binary()]));render(<FileManager/>);
+ const filter=screen.getByPlaceholderText("Filter loaded files...");const note=await screen.findByRole("button",{name:/note.txt/});
+ fireEvent.click(note);expect(note).toHaveAttribute("aria-pressed","true");expect(screen.getByRole("button",{name:"Download"})).toBeInTheDocument();
+ fireEvent.change(filter,{target:{value:"note"}});expect(screen.getByRole("button",{name:/note.txt/})).toHaveAttribute("aria-pressed","true");expect(screen.queryByText(/outside current filter/)).not.toBeInTheDocument();
+ fireEvent.change(filter,{target:{value:"Reports"}});expect(screen.queryByRole("button",{name:/note.txt/})).not.toBeInTheDocument();expect(screen.getByRole("button",{name:"Download"})).toBeInTheDocument();
+ expect(screen.getByRole("status")).toHaveTextContent("Selected outside current filter: note.txt. Toolbar actions still apply to this selection.");
+ fireEvent.click(screen.getByRole("button",{name:/Reports.*Directory/}));expect(screen.queryByText(/outside current filter/)).not.toBeInTheDocument();expect(screen.getByRole("button",{name:"Open folder"})).toBeInTheDocument();
+ fireEvent.change(filter,{target:{value:"note"}});expect(screen.getByRole("status")).toHaveTextContent("Selected outside current filter: Reports. Toolbar actions still apply to this selection.");expect(screen.getByRole("button",{name:"Open folder"})).toBeInTheDocument();
+ fireEvent.change(filter,{target:{value:""}});expect(screen.getByRole("button",{name:/Reports.*Directory/})).toHaveAttribute("aria-pressed","true");expect(screen.queryByText(/outside current filter/)).not.toBeInTheDocument();
+ expect(workspaceFiles.download).not.toHaveBeenCalled();expect(workspaceFiles.create).not.toHaveBeenCalled();expect(workspaceFiles.list).toHaveBeenCalledTimes(1);
+});

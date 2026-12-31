@@ -5,6 +5,8 @@ import { sessionApi } from "../lib/sessionApi";
 
 const MAX_ITEMS = 200;
 const READ_TIMEOUT = 12000;
+const TITLE_DELAY = 1200;
+const TITLE_TIMEOUT = 30000;
 const validId = id => typeof id === "string" && id.length > 0 && id.length <= 256 && /^[a-zA-Z0-9_.:-]+$/.test(id);
 const validText = (s,n) => typeof s === "string" && s.length <= n;
 const validTime = s => typeof s === "string" && s.length <= 64 && Number.isFinite(Date.parse(s));
@@ -14,7 +16,8 @@ function sessionRow(s) {
       (s.preview !== undefined && !validText(s.preview, 120)) ||
       (s.message_count !== undefined && (!Number.isSafeInteger(s.message_count) || s.message_count < 0))) return null;
   return { session_id:s.session_id, title:s.title, updated_at:s.updated_at,
-    pinned:s.pinned === true, preview:s.preview || "", message_count:s.message_count ?? 0 };
+    pinned:s.pinned === true, preview:s.preview || "", message_count:s.message_count ?? 0,
+    ...(s.title_source==null?{}:{title_source:validText(s.title_source,32)?s.title_source:"unknown"}) };
 }
 function validateList(raw) {
   if (!Array.isArray(raw) || raw.length > MAX_ITEMS) return null;
@@ -32,13 +35,26 @@ export function useChatSessions() {
   const stateRef = useRef(blank("loading"));
   const [view,setView] = useState(stateRef.current);
   const current = useCallback(o=>!!o && owner.current===o && !!o.scope && o.scope===getAuthToken(),[]);
+  const cancelTitle=useCallback(o=>{
+    const job=o?.titleJob;
+    if(!job)return;
+    o.titleJob=null;
+    clearTimeout(job.timer);clearTimeout(job.deadline);
+    job.ctrl.abort();job.finish?.(null);
+  },[]);
+  const blockTitle=useCallback((o,id)=>{
+    if(o.titleJob?.id===id)cancelTitle(o);
+    o.titleBlocked.add(id);
+    if(o.titleBlocked.size>400)o.titleBlocked.delete(o.titleBlocked.values().next().value);
+  },[cancelTitle]);
   const publish = useCallback((o,change)=>{
     if (!current(o)) return false;
     const changed=Object.prototype.hasOwnProperty.call(change,"activeSessionId")&&change.activeSessionId!==stateRef.current.activeSessionId;
+    if(changed)cancelTitle(o);
     stateRef.current = {...stateRef.current,...change,selectionVersion:changed?++selectionVersion.current:stateRef.current.selectionVersion};
     setView(stateRef.current);
     return true;
-  },[current]);
+  },[current,cancelTitle]);
   const cancelRead = useCallback(o=>{
     if (!o?.read) return;
     const read=o.read;
@@ -106,12 +122,13 @@ export function useChatSessions() {
       const old=owner.current;owner.current=null;
       cancelRead(old);
       cancelSelection(old);
+      cancelTitle(old);
       old?.ctrl.abort();
     }
     function reset(expired=false){
       retire();
       const scope=expired?null:getAuthToken();
-      const o={scope,read:null,selection:null,ctrl:new AbortController(),known:new Map()};
+      const o={scope,read:null,selection:null,titleJob:null,titleBlocked:new Set(),titleAttempted:new Set(),ctrl:new AbortController(),known:new Map()};
       owner.current=o;
       stateRef.current=blank(scope?"loading":"signed-out",++selectionVersion.current);
       setView(stateRef.current);
@@ -130,7 +147,7 @@ export function useChatSessions() {
       window.removeEventListener("omniverse:auth-expired",expired);
       window.removeEventListener("storage",storage);
     };
-  },[cancelRead,cancelSelection,refresh]);
+  },[cancelRead,cancelSelection,cancelTitle,refresh]);
 
   const search=useCallback(q=>refresh(q),[refresh]);
   const setSearchQuery=search;
@@ -216,11 +233,13 @@ export function useChatSessions() {
   },[acceptNew,cancelSelection,own]);
   const renameSession=useCallback(async(id,title)=>{
     const o=own(id);
+    blockTitle(o,id);
     try { await sessionApi.update(id,{title},o.scope,o.ctrl.signal); }
     finally { if(current(o)) await refresh(); }
-  },[current,own,refresh]);
+  },[blockTitle,current,own,refresh]);
   const deleteSession=useCallback(async id=>{
     const o=own(id);
+    blockTitle(o,id);
     cancelSelection(o);
     const result=await sessionApi.delete(id,o.scope,o.ctrl.signal);
     if(!current(o)) throw retired();
@@ -229,23 +248,52 @@ export function useChatSessions() {
     if(stateRef.current.activeSessionId===id) publish(o,{activeSessionId:null});
     await refresh();
     return true;
-  },[cancelSelection,current,own,publish,refresh]);
+  },[blockTitle,cancelSelection,current,own,publish,refresh]);
   const togglePin=useCallback(async id=>{
     const o=own(id), pinned=!o.known.get(id).pinned;
     try { await sessionApi.update(id,{pinned},o.scope,o.ctrl.signal); }
     finally { if(current(o)) await refresh(); }
   },[current,own,refresh]);
-  const autoTitle=useCallback(async id=>{
-    try{
-      const o=own(id);
-      const raw=await sessionApi.autoTitle(id,o.scope,o.ctrl.signal);
-      if(!current(o)||raw?.session_id!==id||!validText(raw.title,2000)) return;
-      const row={...o.known.get(id),title:raw.title};
-      o.known.set(id,row);
-      publish(o,{sessions:stateRef.current.sessions.map(s=>s.session_id===id?row:s)});
-      return raw.title;
-    }catch{return;}
-  },[current,own,publish]);
+  // The owner of the existing first-message title also owns its delay,
+  // cancellation and receipt. A skipped timer is not counted as completed.
+  const scheduleAutoTitle=useCallback(selection=>{
+    const o=owner.current;
+    const id=selection?.id;
+    const ownsSelection=()=>current(o)&&selection?.scope===o.scope&&stateRef.current.activeSessionId===id&&
+      stateRef.current.selectionVersion===selection.version;
+    const eligible=()=>{
+      const row=o?.known.get(id);
+      return !!row&&row.title==="New Chat"&&(row.title_source==null||row.title_source==="default")&&!o.titleBlocked.has(id);
+    };
+    if(!validId(id)||!ownsSelection()||!eligible()||o.titleAttempted.has(id)||o.titleAttempted.size>=400)return;
+    if(o.titleJob)return; // There is at most one job for the current selection.
+    const job={id,ctrl:new AbortController(),timer:null,deadline:null,finish:null};
+    const cancelled=new Promise(resolve=>{job.finish=resolve;});
+    o.titleJob=job;
+    const live=()=>ownsSelection()&&o.titleJob===job&&!job.ctrl.signal.aborted;
+    job.timer=setTimeout(async()=>{
+      if(!live()||!eligible()||o.titleAttempted.has(id)||o.titleAttempted.size>=400){if(o.titleJob===job)cancelTitle(o);return;}
+      o.titleAttempted.add(id);
+      job.deadline=setTimeout(()=>{if(o.titleJob===job)cancelTitle(o);},TITLE_TIMEOUT);
+      try{
+        const raw=await Promise.race([sessionApi.autoTitle(id,o.scope,job.ctrl.signal),cancelled]);
+        if(!live()||!eligible()||raw?.session_id!==id)return;
+        if(raw.applied===false){void refresh();return;}
+        if(raw.applied!==true||raw.title_source!=="auto"||!validText(raw.title,2000)||!raw.title.trim()||!validTime(raw.updated_at))return;
+        const old=o.known.get(id);
+        const row={...old,title:raw.title,title_source:"auto",updated_at:Date.parse(raw.updated_at)>=Date.parse(old.updated_at)?raw.updated_at:old.updated_at};
+        const restart=!!o.read||!!stateRef.current.searchQuery.trim();
+        if(o.read)cancelRead(o);
+        o.known.set(id,row);
+        publish(o,{sessions:sortRows(stateRef.current.sessions.map(s=>s.session_id===id?row:s))});
+        if(restart)void refresh();
+      }catch{/* the existing title remains unchanged */}
+      finally{
+        clearTimeout(job.deadline);
+        if(o.titleJob===job)o.titleJob=null;
+      }
+    },TITLE_DELAY);
+  },[cancelRead,cancelTitle,current,publish,refresh]);
   const touchSession=useCallback((id,preview="")=>{
     const o=owner.current;
     if(!current(o)||!o.known.has(id))return;
@@ -257,5 +305,5 @@ export function useChatSessions() {
   // Render-time masking also covers an account token changed without a UI event.
   const visible=current(owner.current)?view:blank(owner.current?.scope===null?"signed-out":getAuthToken()?"loading":"signed-out",selectionVersion.current);
   return {...visible,loading:visible.status==="loading",setSearchQuery,refresh,createSession,switchSession,selectDeepSession,isCurrentSelection,getHistorySelection,
-    renameSession,deleteSession,togglePin,duplicateSession,autoTitle,touchSession,search};
+    renameSession,deleteSession,togglePin,duplicateSession,scheduleAutoTitle,touchSession,search};
 }

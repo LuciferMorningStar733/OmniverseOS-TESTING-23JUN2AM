@@ -99,3 +99,31 @@ test("valid unicode title and absent task denominator remain truthful",()=>{
  data.tasks=null;data.activity.totals.tasks=null;
  expect(normalizeDashboard(data,localDateKey()).tasks).toBeNull();
 });
+
+test("quick launch picker prevents an eleventh choice and supports explicit replacement", async () => {
+  getAuthToken.mockReturnValue("P68-picker-fixture");
+  render(<Dashboard />);
+  await screen.findByText("Practise piano");
+  fireEvent.click(screen.getByRole("button",{name:"Edit quick launch"}));
+  fireEvent.click(screen.getByRole("button",{name:"Add quick launch apps"}));
+  const browser=screen.getByRole("button",{name:"Browser",exact:true});
+  const notes=screen.getByRole("button",{name:"Notes",exact:true});
+  expect(browser).toBeDisabled();
+  expect(browser).toHaveAttribute("aria-pressed","false");
+  expect(notes).toBeEnabled();
+  expect(notes).toHaveAttribute("aria-pressed","true");
+  expect(screen.getByText("Customize Apps").parentElement.querySelector("[aria-live=polite]")).toHaveTextContent(/10 of 10 selected.*Remove one/);
+  fireEvent.click(browser);
+  expect(browser).toHaveAttribute("aria-pressed","false");
+  fireEvent.click(notes);
+  expect(notes).toHaveAttribute("aria-pressed","false");
+  expect(browser).toBeEnabled();
+  expect(screen.getByText("Customize Apps").parentElement.querySelector("[aria-live=polite]")).toHaveTextContent(/9 of 10 selected/);
+  fireEvent.click(browser);
+  expect(browser).toHaveAttribute("aria-pressed","true");
+  expect(screen.getByText("Customize Apps").parentElement.querySelector("[aria-live=polite]")).toHaveTextContent(/10 of 10 selected.*Remove one/);
+  fireEvent.click(screen.getByRole("button",{name:"Save"}));
+  expect(screen.getByTestId("quick-browser")).toBeInTheDocument();
+  expect(screen.queryByTestId("quick-notes")).not.toBeInTheDocument();
+  expect(openApp).not.toHaveBeenCalled();
+});
