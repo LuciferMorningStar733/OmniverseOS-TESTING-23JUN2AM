@@ -1,4 +1,4 @@
-import {api,aiApi,setAuthToken} from "../lib/api";
+import {api,aiApi,memoryApi,setAuthToken} from "../lib/api";
 import {sessionApi} from "../lib/sessionApi";
 let original;
 beforeEach(()=>{original=api.defaults.adapter;});
@@ -28,4 +28,20 @@ test("actual history client attaches current account and cancellation to the exa
  setAuthToken("fixture-B");
  await expect(aiApi.history("session:one","fixture-A",ctrl.signal)).rejects.toBeTruthy();
  expect(adapter).toHaveBeenCalledTimes(1);
+});
+
+test("scoped memory lookup and existing extraction never dispatch under a changed account",async()=>{
+ setAuthToken("fixture-A");
+ const adapter=jest.fn(async config=>({data:[],status:200,statusText:"OK",headers:{},config}));
+ api.defaults.adapter=adapter;
+ const ctrl=new AbortController();
+ await memoryApi.relevant("Synthetic question",6,"fixture-A",ctrl.signal);
+ await memoryApi.extract("Synthetic question","Synthetic response","fixture-A");
+ expect(adapter.mock.calls.map(([c])=>[c.method,c.url,c.headers.Authorization,c.signal])).toEqual([
+  ["post","/memories/relevant","Bearer fixture-A",ctrl.signal],
+  ["post","/memories/extract","Bearer fixture-A",undefined]]);
+ setAuthToken("fixture-B");
+ await expect(memoryApi.relevant("Synthetic old query",6,"fixture-A",ctrl.signal)).resolves.toEqual([]);
+ await expect(memoryApi.extract("Synthetic old query","Synthetic old reply","fixture-A")).resolves.toEqual({extracted:[]});
+ expect(adapter).toHaveBeenCalledTimes(2);
 });

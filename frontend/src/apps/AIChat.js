@@ -30,6 +30,7 @@ import { cortexScheduler } from "../lib/cortexScheduler";
 import AITelemetryIndicator from "../components/AITelemetryIndicator";
 
 const FALLBACK_SESSION_ID = "main";
+const sameSelection=(a,b)=>!!a&&!!b&&a.id===b.id&&a.scope===b.scope&&a.version===b.version;
 
 
 
@@ -727,7 +728,8 @@ export default function AIChat({windowId}={}) {
   const mountedRef = useRef(true);
   const abortRef  = useRef(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const reqIdRef  = useRef(0);
+  const regularRef = useRef(null);
+  const sendAttemptRef = useRef(0);
   const inputRef  = useRef("");
   const sendRef   = useRef(null);
   const actionSubmissionRef = useRef(false);
@@ -756,9 +758,37 @@ export default function AIChat({windowId}={}) {
     search: searchSessions,
   } = useChatSessions();
 
-  const {messages,setMessages,historyStatus,retryHistory}=useChatHistory({activeSessionId,selectionVersion,inventoryStatus:sessionInventoryStatus,getHistorySelection});
+  const {messages,setMessages,getMessagesForSelection,historyStatus,retryHistory}=useChatHistory({activeSessionId,selectionVersion,inventoryStatus:sessionInventoryStatus,getHistorySelection});
 
-  // Legacy send-path fallback remains separate from verified history reads.
+  const ownsRegular=useCallback(req=>!!req&&mountedRef.current&&regularRef.current===req&&
+    req.selection.scope===getAuthToken()&&sameSelection(req.selection,getHistorySelection()),[getHistorySelection]);
+  const rowFor=useCallback(req=>getMessagesForSelection(req.selection).find(m=>m.streamRow===req.row&&m.role==="assistant"),[getMessagesForSelection]);
+  const liveRegular=useCallback(req=>ownsRegular(req)&&!req.ctrl.signal.aborted,[ownsRegular]);
+  const liveRow=useCallback(req=>liveRegular(req)&&!!rowFor(req),[liveRegular,rowFor]);
+  const patchRow=useCallback((req,update)=>{
+    if(!ownsRegular(req)||!rowFor(req))return false;
+    setMessages(prev=>prev.map(m=>m.streamRow===req.row&&m.role==="assistant"?update(m):m));
+    return true;
+  },[ownsRegular,rowFor,setMessages]);
+  const retireRegular=useCallback(req=>{
+    if(!req||regularRef.current!==req)return;
+    if(ownsRegular(req)&&rowFor(req)){
+      setMessages(prev=>prev.flatMap(m=>m.streamRow!==req.row||m.role!=="assistant"?[m]:
+        req.sawContent?[{...m,pending:false}]:[]));
+    }
+    regularRef.current=null;
+    req.ctrl.abort();
+    if(abortRef.current===req.ctrl)abortRef.current=null;
+  },[ownsRegular,rowFor,setMessages]);
+  const retireChangedSelection=useCallback(()=>{
+    const req=regularRef.current;
+    if(req&&!sameSelection(req.selection,getHistorySelection())){
+      retireRegular(req);
+      setStreaming(false);setStreamStatus(null);setActiveProvider(null);
+    }
+  },[getHistorySelection,retireRegular]);
+
+  // Legacy UI placeholder only; sending resolves the current verified selection.
   const sessionId = activeSessionId || FALLBACK_SESSION_ID;
   const sessionIdRef = useRef(sessionId);
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
@@ -886,21 +916,28 @@ export default function AIChat({windowId}={}) {
   // Clear ancillary conversation state on a verified selection transition.
   // The ownership hook loads/guards the transcript independently.
   useEffect(() => {
+    // A freshly bootstrapped request can already own this selection before
+    // the render commits; do not abort or reset that current request.
+    const req=regularRef.current;
+    if(req&&ownsRegular(req))return;
+    retireChangedSelection();
     setRelevantMemories([]);
+    setStreaming(false);
     setStreamStatus(null);
+    setActiveProvider(null);
     contextFloorRef.current = 0;
     setContextFloor(0);
     msgCountRef.current = 0;
-    abortRef.current?.abort();
-  }, [activeSessionId,selectionVersion]);
+  }, [activeSessionId,selectionVersion,ownsRegular,retireChangedSelection]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      retireRegular(regularRef.current);
       abortRef.current?.abort();
     };
-  }, []);
+  }, [retireRegular]);
 
   // ── Geolocation: fetch once on mount, cache 24h in localStorage ─────────────
   // Gives Cortex location context so answers are region-aware (e.g. India not Brazil)
@@ -1002,11 +1039,14 @@ export default function AIChat({windowId}={}) {
 
     const text = rawText.trim();
     const sendScope = getAuthToken();
+    const initialSelection=getHistorySelection();
+    if(!sendScope||!initialSelection||initialSelection.scope!==sendScope){toast.error("Conversation is not ready. Try again.");return;}
     // Lock before the first await so double-click / Enter overlap cannot
     // submit the same side effect twice. Regenerate is answer-only.
     const detectedActions = options.replayActions === false ? [] : parseActions(text, sessionCtxRef.current);
     if (detectedActions.length && actionSubmissionRef.current) return;
     if (detectedActions.length) actionSubmissionRef.current = true;
+    const attempt=++sendAttemptRef.current;
     try {
 
     // Single AbortController for this send() call. Declared here — before the
@@ -1020,20 +1060,28 @@ export default function AIChat({windowId}={}) {
     const ctrl = new AbortController();
 
     // ── Ensure a session exists before sending (mutex prevents double-create) ─
-    let currentSessionId = sessionIdRef.current;
-    if (!currentSessionId || currentSessionId === FALLBACK_SESSION_ID) {
+    let currentSessionId = initialSelection.id;
+    const bootstrap=!currentSessionId||currentSessionId===FALLBACK_SESSION_ID;
+    if (bootstrap) {
       // If another send is already bootstrapping, wait for it instead of creating again
-      if (!sessionBootstrapRef.current) {
-        sessionBootstrapRef.current = createSession({ title: "New Chat" })
-          .catch(() => null)
-          .finally(() => { sessionBootstrapRef.current = null; });
+      if (!sessionBootstrapRef.current||!sameSelection(sessionBootstrapRef.current.selection,initialSelection)) {
+        const job={selection:initialSelection,promise:null};
+        job.promise=createSession({ title: "New Chat" }).catch(()=>null).finally(()=>{
+          if(sessionBootstrapRef.current===job)sessionBootstrapRef.current=null;
+        });
+        sessionBootstrapRef.current=job;
       }
       try {
-        const s = await sessionBootstrapRef.current;
-        currentSessionId = s?.session_id || FALLBACK_SESSION_ID;
-      } catch {
-        currentSessionId = FALLBACK_SESSION_ID;
-      }
+        const s=await sessionBootstrapRef.current.promise;
+        currentSessionId=s?.session_id||null;
+      }catch{currentSessionId=null;}
+    }
+    const selection=getHistorySelection();
+    if(!mountedRef.current||attempt!==sendAttemptRef.current||getAuthToken()!==sendScope)return;
+    if(!selection?.id||selection.scope!==sendScope||selection.id!==currentSessionId||
+       (bootstrap?selection.version!==initialSelection.version+1:!sameSelection(selection,initialSelection))){
+      toast.error("Conversation could not be verified. Your message was not sent.");
+      return;
     }
 
     // ── P14: Swarm intent detection — intercepts before LLM call ────────────
@@ -1054,6 +1102,7 @@ export default function AIChat({windowId}={}) {
         toast.error("Swarm goal not staged. Check your session or shorten the goal to 5000 characters.");
         return;
       }
+      if(regularRef.current){retireRegular(regularRef.current);setStreaming(false);setStreamStatus(null);setActiveProvider(null);}
       setInput("");
       setMessages((prev) => [
         ...prev,
@@ -1066,6 +1115,7 @@ export default function AIChat({windowId}={}) {
 
     // ── Debate mode — 4 models respond in parallel in a 2×2 grid ────────────
     if (chatMode === "debate") {
+      if(regularRef.current){retireRegular(regularRef.current);setStreaming(false);setStreamStatus(null);setActiveProvider(null);}
       setInput("");
       const ts = Date.now();
       const debateSids = DEBATE_MODELS.map((_, i) => `debate-${ts}-${i}`);
@@ -1171,7 +1221,7 @@ export default function AIChat({windowId}={}) {
 
     // ── Ambiguity detection — runs before any LLM call ──────────────────────
     // Uses current conversation history to auto-resolve when context is clear.
-    const ambiguityResult = detectAmbiguity(text, messagesRef.current);
+    const ambiguityResult = detectAmbiguity(text, getMessagesForSelection(selection));
     if (!detectedActions.length && ambiguityResult.needs_clarification) {
       setPendingMessage(text);
       setClarification(ambiguityResult);
@@ -1179,17 +1229,27 @@ export default function AIChat({windowId}={}) {
       return;
     }
 
+    retireRegular(regularRef.current);
     abortRef.current?.abort();
-    setInput("");
+    const req={selection,ctrl,row:Symbol("assistant-stream"),sawContent:false};
+    regularRef.current=req;
+    abortRef.current=ctrl;
+    setInput(prev=>prev===rawText?"":prev);
     setStreamStatus(null);
-    const myReqId = ++reqIdRef.current;
+    setRelevantMemories([]);
+    if(bootstrap){contextFloorRef.current=0;setContextFloor(0);msgCountRef.current=0;}
+    setStreaming(true);
+    setActiveProvider(null);
 
+    try {
     let actionResults = [];
     if (detectedActions.length > 0) {
+      if(!liveRegular(req))return;
       actionResults = await executeActions(detectedActions, {
         openApp, closeWindow, focusWindow, minimize,
         windows: windowsRef.current,
       }).catch(() => []);
+      if(!liveRegular(req))return;
       for (const r of actionResults) {
         if (!r.success) continue;
         if (r.action.type === "open_url") sessionCtxRef.current.lastUrl  = r.action.url;
@@ -1209,26 +1269,24 @@ export default function AIChat({windowId}={}) {
       ? actionResults.filter(r => !r.success).map(r => r.action.label || r.action.type)
       : detectedActions.map(a => a.label || a.type);
 
+    if(!liveRegular(req))return;
     const msgTs = Date.now();
     setMessages((prev) => [
       ...prev,
-      { role: "user", content: text, actions: actionChips, ts: msgTs },
-      { role: "assistant", content: "", pending: true, ts: msgTs, mode: chatMode },
+      { role: "user", content: text, actions: actionChips, ts: msgTs, streamRow:req.row },
+      { role: "assistant", content: "", pending: true, ts: msgTs, mode: chatMode, streamRow:req.row },
     ]);
-    setStreaming(true);
-    setActiveProvider(null);
+    if(!liveRow(req))return;
     playAIProcess();
 
-    abortRef.current = ctrl;
-
-    try {
       const preferredProvider = getPreferredProvider();
       // ── Fetch relevant Cortex memories for this message ──────────────
       let fetchedMemories = [];
       try {
-        fetchedMemories = await memoryApi.relevant(text, 6);
-        if (mountedRef.current) setRelevantMemories(fetchedMemories);
+        fetchedMemories = await memoryApi.relevant(text, 6,sendScope,ctrl.signal);
+        if (liveRow(req)) setRelevantMemories(fetchedMemories);
       } catch { /* non-blocking */ }
+      if(!liveRow(req))return;
 
       // ── Cortex Unification: build live OS context system prompt ─────────
       // Aggregates active app, browser URL, recent apps/URLs, last session,
@@ -1262,92 +1320,60 @@ export default function AIChat({windowId}={}) {
       }
       // Build conversation history starting from the context floor (respects
       // "Clear context" — messages before the floor are excluded).
-      const history = messagesRef.current
+      const history = getMessagesForSelection(selection)
+        .filter(m=>m.streamRow!==req.row)
         .slice(contextFloorRef.current)
         .filter((m) => m.content && !m.pending && !m.error)
         .slice(-20)
         .map((m) => ({ role: m.role, content: String(m.content).slice(0, 2000) }));
 
+      if(!liveRow(req))return;
       const result = await aiApi.chatStreamResilient(
         { session_id: currentSessionId, message: messageForAI, ...model, preferred_provider: preferredProvider, system: systemPrompt, history, mode: chatMode },
         (delta) => {
-          if (!mountedRef.current || ctrl.signal.aborted) return;
-          setMessages((prev) => {
-            const copy = [...prev];
-            const last = copy[copy.length - 1];
-            copy[copy.length - 1] = { ...last, content: last.content + delta, pending: false };
-            return copy;
-          });
+          if (!liveRow(req)||typeof delta!=="string") return;
+          if(delta.trim())req.sawContent=true;
+          patchRow(req,m=>({...m,content:m.content+delta,pending:!req.sawContent}));
         },
         (status) => {
-          if (!mountedRef.current || ctrl.signal.aborted) return;
+          if (!liveRow(req)) return;
           setStreamStatus(status);
         },
         ctrl.signal,
         (providerName) => {
-          if (!mountedRef.current || ctrl.signal.aborted) return;
+          if (!liveRow(req)) return;
           setActiveProvider((prev) => {
+            if(!liveRow(req))return prev;
             setPrevProvider(prev);
             return providerName;
           });
         },
         (sources) => {
           // Sources arrive before the AI text stream (research mode)
-          if (!mountedRef.current || ctrl.signal.aborted) return;
-          setMessages((prev) => {
-            const copy = [...prev];
-            const last = copy[copy.length - 1];
-            if (last?.role === "assistant") copy[copy.length - 1] = { ...last, sources };
-            return copy;
-          });
+          if (!liveRow(req)) return;
+          patchRow(req,m=>({...m,sources}));
         },
         (confidence) => {
           // Confidence metadata arrives before the AI text stream (all modes)
-          if (!mountedRef.current || ctrl.signal.aborted) return;
-          setMessages((prev) => {
-            const copy = [...prev];
-            const last = copy[copy.length - 1];
-            if (last?.role === "assistant") copy[copy.length - 1] = { ...last, confidence };
-            return copy;
-          });
+          if (!liveRow(req)) return;
+          patchRow(req,m=>({...m,confidence}));
         },
+        sendScope,
       );
-
-      if (result?.modelUsed && result.modelUsed !== model.model) {
-        setMessages((prev) => {
-          const copy = [...prev];
-          const last = copy[copy.length - 1];
-          if (last?.role === "assistant") copy[copy.length - 1] = { ...last, modelUsed: result.modelUsed };
-          return copy;
-        });
-      }
+      if(!liveRow(req)||!req.sawContent)return;
+      if (result?.modelUsed && result.modelUsed !== model.model) patchRow(req,m=>({...m,modelUsed:result.modelUsed}));
 
       // ── P9: CMD tag parsing — AI-initiated app/URL launching ─────────────
       // Scan the completed assistant message for [CMD:TYPE:ARG] tags, strip
       // them from the displayed text, and execute the OS actions they encode.
-      const rawAssistantContent = (() => {
-        const msgs = messagesRef.current;
-        for (let i = msgs.length - 1; i >= 0; i--) {
-          if (msgs[i].role === "assistant" && msgs[i].content && !msgs[i].pending) {
-            return msgs[i].content;
-          }
-        }
-        return "";
-      })();
+      const rawAssistantContent = rowFor(req)?.content||"";
       if (rawAssistantContent) {
         const { commands, clean } = parseCmdTags(rawAssistantContent);
         if (commands.length > 0) {
           // Strip tags from the displayed message
-          setMessages((prev) => {
-            const copy = [...prev];
-            const last = copy[copy.length - 1];
-            if (last?.role === "assistant") {
-              copy[copy.length - 1] = { ...last, content: clean };
-            }
-            return copy;
-          });
+          patchRow(req,m=>({...m,content:clean}));
           // Execute the OS commands
-          if (!detectedActions.length && options.replayActions !== false) executeCmdCommands(commands, {
+          if (liveRow(req)&&!detectedActions.length && options.replayActions !== false) executeCmdCommands(commands, {
             openApp,
             closeWindow,
             focusWindow,
@@ -1361,6 +1387,7 @@ export default function AIChat({windowId}={}) {
       }
 
       // ── P13: Dispatch message-length signal for cognitive load scorer ────
+      if(!liveRow(req))return;
       if (rawAssistantContent) {
         window.dispatchEvent(new CustomEvent("cortex:message-length", {
           detail: { length: rawAssistantContent.length },
@@ -1372,12 +1399,12 @@ export default function AIChat({windowId}={}) {
         ? parseCmdTags(rawAssistantContent).clean
         : "";
       if (lastAssistantContent) {
-        memoryApi.extract(text, lastAssistantContent); // fire-and-forget
+        if(liveRow(req))memoryApi.extract(text, lastAssistantContent,sendScope); // fire-and-forget
       }
 
       // ── Session bookkeeping ───────────────────────────────────────────────
       const sid = currentSessionId;
-      if (sid && sid !== FALLBACK_SESSION_ID) {
+      if (liveRow(req)&&sid && sid !== FALLBACK_SESSION_ID) {
         msgCountRef.current += 1;
         // Touch session to update timestamp + preview
         touchSession(sid, text);
@@ -1385,19 +1412,12 @@ export default function AIChat({windowId}={}) {
         if (msgCountRef.current === 1 && !autoTitledRef.current.has(sid)) {
           autoTitledRef.current.add(sid);
           // Small delay so the DB has time to save the first message
-          setTimeout(() => autoTitle(sid), 1200);
+          setTimeout(() => {if(mountedRef.current&&getAuthToken()===sendScope&&sameSelection(selection,getHistorySelection()))autoTitle(sid);}, 1200);
         }
       }
     } catch (err) {
-      if (err?.name === "AbortError") return;
-      if (!mountedRef.current) return;
-
-      setMessages((prev) => {
-        const copy = [...prev];
-        const last = copy[copy.length - 1];
-        if (last?.role === "assistant") copy[copy.length - 1] = { ...last, pending: false, error: true };
-        return copy;
-      });
+      if (err?.name === "AbortError"||!liveRegular(req)) return;
+      patchRow(req,m=>({...m,pending:false,error:true}));
 
       if (err?.code === "OFFLINE") {
         toast.error("You appear to be offline. Check your connection and try again.");
@@ -1410,7 +1430,13 @@ export default function AIChat({windowId}={}) {
         toast.error(`Cortex is unresponsive after all retries${detail}`, { duration: 8000 });
       }
     } finally {
-      if (mountedRef.current && myReqId === reqIdRef.current) {
+      if (ownsRegular(req)) {
+        if(rowFor(req)&&(rowFor(req).pending||(!ctrl.signal.aborted&&!req.sawContent))){
+          if(ctrl.signal.aborted&&!req.sawContent)setMessages(prev=>prev.filter(m=>m.streamRow!==req.row||m.role!=="assistant"));
+          else patchRow(req,m=>({...m,content:req.sawContent?m.content:"",pending:false,error:!!m.error||(!ctrl.signal.aborted&&!req.sawContent)}));
+        }
+        regularRef.current=null;
+        if(abortRef.current===ctrl)abortRef.current=null;
         setStreaming(false);
         setStreamStatus(null);
         setActiveProvider(null);
@@ -1418,7 +1444,7 @@ export default function AIChat({windowId}={}) {
         // Auto-resume listening after AI responds — continuous voice conversation.
         // Only fires in voice mode and only when the stream wasn't manually aborted.
         if (voiceModeRef.current && !ctrl.signal.aborted) {
-          setTimeout(() => { if (mountedRef.current) startMicRef.current?.(); }, 600);
+          setTimeout(() => {if(mountedRef.current&&voiceModeRef.current&&attempt===sendAttemptRef.current&&!regularRef.current&&getAuthToken()===sendScope&&sameSelection(selection,getHistorySelection()))startMicRef.current?.();}, 600);
         }
       }
     }
@@ -1426,7 +1452,7 @@ export default function AIChat({windowId}={}) {
       if (detectedActions.length) actionSubmissionRef.current = false;
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [input, model]);
+  }, [input,model,chatMode,getHistorySelection,getMessagesForSelection,ownsRegular,liveRegular,liveRow,patchRow,retireRegular,rowFor,setMessages]);
 
   useEffect(() => { sendRef.current = send; }, [send]);
   useEffect(() => { startMicRef.current = startMic; }, [startMic]);
@@ -1481,10 +1507,10 @@ export default function AIChat({windowId}={}) {
     if (!switchSession(sid)) return false;
     if (sid === sessionIdRef.current) return true;
     if(windowId)clearPaletteDraft(windowId);
-    abortRef.current?.abort();
+    retireChangedSelection();
     msgCountRef.current = 0;
     return true;
-  }, [switchSession,windowId]);
+  }, [switchSession,retireChangedSelection,windowId]);
 
   const handleDeepSelect = useCallback(async(sid,scope,signal)=>{
     const previous=sessionIdRef.current;
@@ -1493,11 +1519,11 @@ export default function AIChat({windowId}={}) {
     if(signal?.aborted||getAuthToken()!==scope||!isCurrentSelection(sid,scope))return null;
     if(sid!==previous){
       if(windowId)clearPaletteDraft(windowId);
-      abortRef.current?.abort();
+      retireChangedSelection();
       msgCountRef.current=0;
     }
     return true;
-  },[selectDeepSession,isCurrentSelection,windowId]);
+  },[selectDeepSession,isCurrentSelection,retireChangedSelection,windowId]);
 
   return (
     <div className="flex h-full w-full text-white overflow-hidden" data-testid="ai-chat-app">

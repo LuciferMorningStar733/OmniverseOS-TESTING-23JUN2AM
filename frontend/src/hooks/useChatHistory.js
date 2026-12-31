@@ -90,6 +90,8 @@ export function useChatHistory({activeSessionId,selectionVersion,inventoryStatus
     return()=>retire(req);
   },[scope,activeSessionId,selectionVersion,retryVersion,current,publish,retire]);
 
+  const getMessagesForSelection=useCallback(key=>current(key)&&same(viewRef.current,key)?viewRef.current.messages:EMPTY,[current]);
+
   const retryHistory=useCallback(()=>{
     const v=viewRef.current;
     if(v?.id&&v.status==="unavailable"&&!v.messages.length&&current(v))setRetryVersion(n=>n+1);
@@ -99,5 +101,5 @@ export function useChatHistory({activeSessionId,selectionVersion,inventoryStatus
   const visible=current(key)&&same(view,key)?view:null;
   const historyStatus=visible&&visible.status!=="idle"?visible.status:
     activeSessionId?"loading":inventoryStatus==="ready"?"ready":inventoryStatus;
-  return {messages:visible?.messages||EMPTY,historyStatus,setMessages,retryHistory};
+  return {messages:visible?.messages||EMPTY,historyStatus,setMessages,getMessagesForSelection,retryHistory};
 }

@@ -841,16 +841,16 @@ export const memoryApi = {
   remove: (id) => api.delete('/memories/' + id).then(r => r.data),
 
   /** Get memories most relevant to a user query (keyword-scored server-side) */
-  relevant: (query, limit = 6) =>
-    api.post('/memories/relevant', { query, limit }).then(r => r.data).catch(() => []),
+  relevant: (query, limit = 6, scope, signal) =>
+    api.post('/memories/relevant', { query, limit }, scope===undefined?undefined:{expectedAuthScope:scope,signal}).then(r => r.data).catch(() => []),
 
   /** Alias for backward compatibility */
   getRelevant: (query, limit = 6) =>
     api.post('/memories/relevant', { query, limit }).then(r => r.data).catch(() => []),
 
   /** Fire-and-forget: extract and auto-save memorable facts after an AI response */
-  extract: (user_message, assistant_response) =>
-    api.post('/memories/extract', { user_message, assistant_response })
+  extract: (user_message, assistant_response, scope) =>
+    api.post('/memories/extract', { user_message, assistant_response }, scope===undefined?undefined:{expectedAuthScope:scope})
       .then(r => r.data)
       .catch(() => ({ extracted: [] })),
 };
