@@ -12,20 +12,30 @@ export function isTypingTarget(target){
  const editable=target.closest("[contenteditable]");
  return !!editable&&editable.getAttribute("contenteditable")?.toLowerCase()!=="false";
 }
-export function useDesktopKeyboard({isDesktop,paletteOpen,missionOpen,showWelcome,windows,openApp,setPaletteOpen,setMissionOpen,setShowWelcome,toggleBrightness,setFocusActive}){
+export function useDesktopKeyboard({isDesktop,paletteOpen,spotlightOpen=false,missionOpen,showWelcome,windows,openApp,setPaletteOpen,setSpotlightOpen,setMissionOpen,setShowWelcome,toggleBrightness,setFocusActive}){
  useEffect(()=>{
   // One global listener. Respect the originating application's consumed event,
   // IME composition and auto-repeat before applying shell shortcuts.
   const handler=e=>{
    if(e.defaultPrevented||isCompositionKey(e)||e.repeat)return;
+   const mod=e.metaKey||e.ctrlKey,k=typeof e.key==="string"?e.key.toLowerCase():"";
    if(e.key==="Escape"){
-    if(paletteOpen){e.preventDefault();setPaletteOpen(false);}
+    if(spotlightOpen){e.preventDefault();setSpotlightOpen(false);}
+    else if(paletteOpen){e.preventDefault();setPaletteOpen(false);}
     else if(missionOpen){e.preventDefault();setMissionOpen(false);}
     else if(showWelcome&&!windows.some(w=>!w.minimized)){e.preventDefault();setShowWelcome(false);}
     return;
    }
-   if(paletteOpen||isTypingTarget(e.target)||e.altKey)return;
-   const mod=e.metaKey||e.ctrlKey,k=typeof e.key==="string"?e.key.toLowerCase():"";
+   if(spotlightOpen){
+    if(mod&&!e.shiftKey&&!e.altKey&&k==="k"){e.preventDefault();setSpotlightOpen(false);}
+    return;
+   }
+   if(paletteOpen){
+    // Already open: retain focus rather than invoking the browser's Ctrl+K.
+    if(mod&&!e.shiftKey&&!e.altKey&&k==="k")e.preventDefault();
+    return;
+   }
+   if(isTypingTarget(e.target)||e.altKey)return;
    if(missionOpen&&!(isDesktop&&e.ctrlKey&&k==="tab"))return;
    if(mod&&!e.shiftKey&&k==="k"){e.preventDefault();setPaletteOpen(true);return;}
    if(mod&&!e.shiftKey&&k===","){e.preventDefault();setShowWelcome(false);openApp("settings");return;}
@@ -47,5 +57,5 @@ export function useDesktopKeyboard({isDesktop,paletteOpen,missionOpen,showWelcom
    window.removeEventListener("om:open-mission",onOpenMission);
    window.removeEventListener("om:open-focus",onOpenFocus);
   };
- },[isDesktop,paletteOpen,missionOpen,showWelcome,windows,openApp,setPaletteOpen,setMissionOpen,setShowWelcome,toggleBrightness,setFocusActive]);
+ },[isDesktop,paletteOpen,spotlightOpen,missionOpen,showWelcome,windows,openApp,setPaletteOpen,setSpotlightOpen,setMissionOpen,setShowWelcome,toggleBrightness,setFocusActive]);
 }

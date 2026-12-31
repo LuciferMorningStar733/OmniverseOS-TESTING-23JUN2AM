@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useLayoutEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useOS } from "../context/OSContext";
-import { getApp } from "../lib/apps";
+import { isCompositionKey } from "../hooks/useDesktopKeyboard";
 import { playKeyTick, playWindowOpen } from "../lib/soundEngine";
 
 const SPOTLIGHT_APPS = [
@@ -23,26 +23,21 @@ export default function SpotlightSearch({ isOpen, onClose }) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef(null);
 
-  // Focus input on open
-  useEffect(() => {
-    if (isOpen) {
-      setTimeout(() => inputRef.current?.focus(), 50);
-      setQuery("");
-      setSelectedIndex(0);
-    }
-  }, [isOpen]);
+  const panelRef = useRef(null);
 
-  // Global keydown listener for Cmd+K / Ctrl+K
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
-        e.preventDefault();
-        if (isOpen) onClose();
-      }
+  // Own focus only while this panel is open. The desktop hook owns global
+  // Escape and modifier-K, so a hidden Spotlight cannot consume shortcuts.
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const opener=document.activeElement,panel=panelRef.current;
+    setQuery("");
+    setSelectedIndex(0);
+    inputRef.current?.focus({preventScroll:true});
+    return()=>{
+      if((panel?.contains(document.activeElement)||document.activeElement===document.body)&&opener?.isConnected&&opener!==document.body)
+        opener.focus?.({preventScroll:true});
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   // Filter apps
   const filtered = SPOTLIGHT_APPS.filter(
@@ -50,20 +45,20 @@ export default function SpotlightSearch({ isOpen, onClose }) {
   );
 
   const handleKeyDown = (e) => {
+    if(e.defaultPrevented||isCompositionKey(e))return;
     if (e.key === "ArrowDown") {
-      e.preventDefault();
+      e.preventDefault();e.stopPropagation();
       playKeyTick();
       setSelectedIndex((prev) => (prev + 1) % (filtered.length || 1));
     } else if (e.key === "ArrowUp") {
-      e.preventDefault();
+      e.preventDefault();e.stopPropagation();
       playKeyTick();
       setSelectedIndex((prev) => (prev - 1 + filtered.length) % (filtered.length || 1));
     } else if (e.key === "Enter" && filtered[selectedIndex]) {
-      e.preventDefault();
+      e.preventDefault();e.stopPropagation();
+      if(e.repeat)return;
       playWindowOpen();
       openApp(filtered[selectedIndex].id);
-      onClose();
-    } else if (e.key === "Escape") {
       onClose();
     }
   };
@@ -90,6 +85,7 @@ export default function SpotlightSearch({ isOpen, onClose }) {
         }}
       >
         <motion.div
+          ref={panelRef}
           initial={{ opacity: 0, scale: 0.94, y: -20 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.94, y: -20 }}
@@ -112,7 +108,7 @@ export default function SpotlightSearch({ isOpen, onClose }) {
             <input
               ref={inputRef}
               type="text"
-              placeholder="Spotlight Search apps, files, actions… (⌘K)"
+              placeholder="Search apps…"
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);

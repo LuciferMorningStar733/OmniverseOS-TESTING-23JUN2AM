@@ -333,7 +333,7 @@ function Desktop() {
       events.forEach((ev) => window.removeEventListener(ev, resetIdle));
     };
   }, [isTouch, resetIdle]);
-  useDesktopKeyboard({isDesktop,paletteOpen,missionOpen,showWelcome,windows,openApp,setPaletteOpen,setMissionOpen,setShowWelcome,toggleBrightness,setFocusActive});
+  useDesktopKeyboard({isDesktop,paletteOpen,spotlightOpen,missionOpen,showWelcome,windows,openApp,setPaletteOpen,setSpotlightOpen,setMissionOpen,setShowWelcome,toggleBrightness,setFocusActive});
 
   // ── Swipe gestures — available on both phones and tablets ───────────────
   const swipeStartX = useRef(null);

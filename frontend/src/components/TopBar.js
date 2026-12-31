@@ -850,7 +850,7 @@ export default function TopBar({ onOpenMissionControl, onOpenBrightness }) {
         {/* Spotlight Search Toggle */}
         <motion.button
           onClick={() => window.dispatchEvent(new CustomEvent("cortex:open-spotlight"))}
-          title="Spotlight Search (⌘K)"
+          title="Spotlight Search"
           whileTap={{ scale: 0.90 }}
           style={{
             background: "rgba(255,255,255,0.05)",
