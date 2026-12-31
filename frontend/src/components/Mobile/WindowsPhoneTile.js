@@ -260,7 +260,7 @@ export default function WindowsPhoneTile({
               }}
             >
               <div style={{ fontSize: 9.5, fontWeight: 700, color: displayColor, textTransform: "uppercase", letterSpacing: "0.08em" }}>
-                {displayTitle} · LIVE
+                {displayTitle} · OVERVIEW
               </div>
               <div
                 style={{

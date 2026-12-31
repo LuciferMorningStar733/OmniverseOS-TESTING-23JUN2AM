@@ -58,9 +58,9 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <span style={{ color: "#00A4EF", fontSize: 10, letterSpacing: "0.05em" }}>QUANTUM MESH</span>
           <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-            <i className="fa-solid fa-wifi" style={{ fontSize: 11, color: "#ffffff" }} />
-            <i className="fa-solid fa-bolt" style={{ fontSize: 11, color: "#39FF14" }} />
-            <span style={{ fontFamily: "monospace", fontSize: 11, color: "#ffffff" }}>94%</span>
+            <i aria-hidden="true" className="fa-solid fa-circle-info" style={{ fontSize: 11, color: "rgba(255,255,255,0.7)" }} />
+            
+            <span style={{ fontFamily: "monospace", fontSize: 11, color: "#ffffff" }}>Device status unmeasured</span>
           </div>
         </div>
       </div>
@@ -132,9 +132,9 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           title="cortex neural core"
           icon="fa-brain"
           accentColor="#0078D7"
-          badge="ACTIVE"
-          statusText="Continuous multi-agent consciousness · 12ms ping"
-          secondaryContent="14 episodic memories indexed. Zero cross-app canary leaks verified."
+          badge="AI"
+          statusText="AI conversation workspace"
+          secondaryContent="Open AI Chat to review and continue conversations."
           canFlip={true}
           flipInterval={6000}
           onClick={() => onOpenApp("chat")}
@@ -148,9 +148,9 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           title="ai chat"
           icon="fa-comments"
           accentColor="#00A4EF"
-          badge="3"
-          statusText="Streaming"
-          secondaryContent="Multi-tier LLM routing with local fallback."
+          badge="CHAT"
+          statusText="Conversation"
+          secondaryContent="Explore prompts and review replies."
           canFlip={true}
           flipInterval={7000}
           onClick={() => onOpenApp("chat")}
@@ -166,7 +166,7 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           accentColor="#E51400"
           badge="RED TEAM"
           statusText="Stress-Test"
-          secondaryContent="Fatal demand vacuum & XSS exploit analysis active."
+          secondaryContent="Challenge assumptions and review potential weaknesses."
           canFlip={true}
           flipInterval={5500}
           onClick={() => onOpenApp("adversary")}
@@ -180,9 +180,9 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           title="war room matrix"
           icon="fa-chess-king"
           accentColor="#F09609"
-          badge="5 AGENTS"
-          statusText="Deliberating: Investor, Customer, Competitor, Critic & Journalist"
-          secondaryContent="92% agreement on handling unexpected network partitions."
+          badge="REVIEW"
+          statusText="Explore multiple perspectives on a decision"
+          secondaryContent="Review competing viewpoints before deciding."
           canFlip={true}
           flipInterval={6500}
           onClick={() => onOpenApp("warroom")}
@@ -196,8 +196,8 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           title="image gen"
           icon="fa-image"
           accentColor="#8C00BF"
-          statusText="FLUX / SDXL"
-          secondaryContent="Cyberpunk HUD rings volumetric asset queue ready."
+          statusText="Image prompts"
+          secondaryContent="Describe an image and review the workspace."
           canFlip={true}
           flipInterval={8000}
           onClick={() => onOpenApp("image")}
@@ -213,7 +213,7 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           accentColor="#008272"
           badge="MIC"
           statusText="Speech STT"
-          secondaryContent="Acoustic waveform modulation & speech telemetry."
+          secondaryContent="Open speech and voice controls."
           canFlip={true}
           flipInterval={7500}
           onClick={() => onOpenApp("voice")}
@@ -229,7 +229,7 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           accentColor="#107C41"
           badge="JS/PY"
           statusText="Syntax IDE"
-          secondaryContent="Isolated execution sandbox with live preview."
+          secondaryContent="Write and review code in the editor."
           canFlip={true}
           flipInterval={9000}
           onClick={() => onOpenApp("code")}
@@ -243,9 +243,9 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           title="files & storage"
           icon="fa-folder"
           accentColor="#2D7D9A"
-          badge="SAFE"
+          badge="FILES"
           statusText="Workspace"
-          secondaryContent="Deterministic filesystem sandbox integrity verified."
+          secondaryContent="Browse workspace files and folders."
           canFlip={true}
           flipInterval={8500}
           onClick={() => onOpenApp("files")}
@@ -259,8 +259,8 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           title="dead reckoning"
           icon="fa-compass-drafting"
           accentColor="#D83B01"
-          statusText="Monte Carlo"
-          secondaryContent="Trajectory risk simulation under 20% packet loss."
+          statusText="Trajectory"
+          secondaryContent="Explore possible outcomes and risks."
           canFlip={true}
           flipInterval={6200}
           onClick={() => onOpenApp("deadreckoning")}
@@ -274,9 +274,9 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           title="neural matrix"
           icon="fa-project-diagram"
           accentColor="#6B21A8"
-          badge="94%"
-          statusText="Consensus"
-          secondaryContent="Multi-model vector orthogonality calculated at 90°."
+          badge="GRAPH"
+          statusText="Relationships"
+          secondaryContent="Explore represented relationships in the workspace graph."
           canFlip={true}
           flipInterval={7200}
           onClick={() => onOpenApp("matrix")}
@@ -332,7 +332,7 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           accentColor="#D97706"
           badge="DNA"
           statusText="Architecture"
-          secondaryContent="Autonomous roadmap milestones & zero-trust delivery."
+          secondaryContent="Review project notes, milestones and decisions."
           canFlip={true}
           flipInterval={8800}
           onClick={() => onOpenApp("projects")}
@@ -346,9 +346,9 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           title="memory palace"
           icon="fa-brain"
           accentColor="#008272"
-          badge="14 VEC"
-          statusText="Semantic"
-          secondaryContent="Cosine similarity vector clustering active."
+          badge="MEMORY"
+          statusText="Records"
+          secondaryContent="Browse and review stored memory records."
           canFlip={true}
           flipInterval={6800}
           onClick={() => onOpenApp("memory")}
@@ -403,8 +403,8 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           icon="fa-bolt-lightning"
           accentColor="#00A4EF"
           badge="ARENA"
-          statusText="Benchmark"
-          secondaryContent="Side-by-side quantum computing reasoning arbiter."
+          statusText="Comparison"
+          secondaryContent="Compare AI replies side by side."
           canFlip={true}
           flipInterval={7600}
           onClick={() => onOpenApp("faceoff")}
@@ -418,9 +418,9 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           title="swarm goal"
           icon="fa-share-nodes"
           accentColor="#4338CA"
-          badge="3 AGENTS"
-          statusText="Coordinator"
-          secondaryContent="Distributed autonomous goal decomposition pipeline."
+          badge="GOALS"
+          statusText="Planning"
+          secondaryContent="Review goal breakdowns and drafts."
           canFlip={true}
           flipInterval={8200}
           onClick={() => onOpenApp("swarm")}
@@ -433,9 +433,9 @@ export default function WindowsPhoneLiveTiles({ onOpenApp, onNavigateToAppList, 
           title="omniverseos 2.0 kernel"
           icon="fa-infinity"
           accentColor="#0C0D14"
-          badge="60 FPS"
-          statusText="FastAPI Port 8001 · SQLite Async · Zero Horizontal Overflow"
-          secondaryContent="Zero-Trust Protocol verified. 242/242 tests passed."
+          badge="OVERVIEW"
+          statusText="Workspace overview · Runtime status unmeasured"
+          secondaryContent="Open Dashboard to review workspace information."
           canFlip={true}
           flipInterval={9500}
           onClick={() => onOpenApp("dashboard")}
