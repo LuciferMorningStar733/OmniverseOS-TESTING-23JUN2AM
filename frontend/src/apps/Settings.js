@@ -17,6 +17,7 @@ import {
 } from "../lib/soundEngine";
 import { PERSONAS, getActivePersona, setActivePersona } from "../lib/cortexPersonas";
 import ReminderPanel from "../components/ReminderPanel";
+import SpeechEngineControls from "../components/SpeechEngineControls";
 import {loadVoiceSettings,commitVoiceSettings,subscribeVoiceSettings,VOICE_RATE_OPTIONS,VOICE_VOLUME_OPTIONS,voiceRouteDescription} from "../lib/voiceSettings";
 import { KOKORO_VOICES, getKokoroVoiceId, saveKokoroVoiceId } from "../lib/kokoroTTS";
 
@@ -429,6 +430,7 @@ export default function Settings() {
 
         <p className="text-xs text-slate-400 mb-3" role="status">{voiceRouteDescription(voicePrefs.voiceEngine)} No automatic speech-provider fallback. Verify service terms before speaking.</p>
         <button className="neon-btn w-full justify-center mb-4" onClick={()=>openApp?.("voice")}>Open Voice for speech playback and advanced controls</button>
+        <SpeechEngineControls key={voicePrefs.voiceEngine} engine={voicePrefs.voiceEngine}/>
         {/* Speech rate */}
         <div className="mb-4">
           <div className="text-xs text-slate-400 font-mono uppercase tracking-widest mb-2">Speech Rate (where the engine supports it)</div>

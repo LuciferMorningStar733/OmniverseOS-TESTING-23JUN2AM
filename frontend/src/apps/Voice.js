@@ -15,6 +15,7 @@ import {
   DEFAULT_STREAM_VOICE,
   saveStreamVoiceId,
 } from "../lib/streamTTS";
+import SpeechEngineControls from "../components/SpeechEngineControls";
 import {loadVoiceSettings,commitVoiceSettings,subscribeVoiceSettings,sharedSpeechPreferences,voiceRouteDescription} from "../lib/voiceSettings";
 import { speakCortex } from "../lib/cortexTTSManager";
 import { parseActions, executeActions, buildActionSummary } from "../lib/cortexActions";
@@ -2527,6 +2528,7 @@ function VoiceSession({scope}) {
             </div>
 
 
+        <SpeechEngineControls key={settings.voiceEngine} engine={settings.voiceEngine}/>
             {isLivePreviewing && (
               <div style={{
                 display: "inline-flex", alignItems: "center", gap: 6,

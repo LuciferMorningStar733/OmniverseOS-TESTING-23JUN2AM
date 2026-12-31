@@ -517,3 +517,19 @@ test("Voice ongoing selected speech error preserves actual displayed response an
   fireEvent.click(screen.getByRole("button",{name:/MISSION LOG/}));expect(screen.getByText("Fixture answer preserved")).toBeInTheDocument();
  }finally{stream.mockRestore();fake.restore();}
 });
+
+test("Edge voice is accessible and shared between actual Settings and Voice, without speech or requests",async()=>{
+ commitVoiceSettings({voiceEngine:"edge"});
+ await act(async()=>render(<><Settings/><Voice/></>));const settings=within(screen.getByTestId("settings-app")),voice=within(screen.getByTestId("voice-app"));
+ fireEvent.click(voice.getByRole("button",{name:"NEURAL ENGINE"}));
+ const a=settings.getByRole("combobox",{name:"Edge Neural voice"}),b=voice.getByRole("combobox",{name:"Edge Neural voice"});
+ expect(within(a).getAllByRole("option")).toHaveLength(7);expect(a.querySelector("option span")).toBeNull();expect(within(a).getByRole("option",{name:"Ryan (British)"})).toBeInTheDocument();
+ fireEvent.change(a,{target:{value:"en-GB-RyanNeural"}});expect(b.value).toBe("en-GB-RyanNeural");expect(localStorage.getItem("cortex_edge_voice_id")).toBe("en-GB-RyanNeural");
+ fireEvent.change(b,{target:{value:"en-AU-NatashaNeural"}});expect(a.value).toBe("en-AU-NatashaNeural");
+ expect(speakCortex).not.toHaveBeenCalled();expect(adapter).not.toHaveBeenCalled();
+});
+test("Edge preference failed storage cannot claim saved or change selection",()=>{
+ commitVoiceSettings({voiceEngine:"edge"});render(<Settings/>);const control=screen.getByRole("combobox",{name:"Edge Neural voice"});
+ const set=jest.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw Error("disabled");});
+ try{fireEvent.change(control,{target:{value:"en-GB-RyanNeural"}});expect(screen.getByRole("alert")).toHaveTextContent("Edge voice preference could not be saved");expect(control.value).toBe("en-US-AvaNeural");}finally{set.mockRestore();}
+});

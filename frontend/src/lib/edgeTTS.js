@@ -10,6 +10,7 @@ import { watchAudioCompletion } from "./audioCompletion";
 
 const EDGE_FETCH_TIMEOUT_MS = 15_000;
 const PREF_KEY = "cortex_edge_voice_id";
+const PREF_EVENT = "omniverse:edge-voice-changed";
 
 export const EDGE_VOICES = [
   { id: "en-US-AvaNeural",    label: "Ava",     accent: "American", gender: "F", note: "Expressive, smooth — default" },
@@ -29,7 +30,17 @@ export function getEdgeVoiceId() {
 
 export function saveEdgeVoiceId(id) {
   if(!EDGE_VOICES.some(v=>v.id===id))return false;
-  try { localStorage.setItem(PREF_KEY, id);return localStorage.getItem(PREF_KEY)===id; } catch {return false;}
+  try {
+    localStorage.setItem(PREF_KEY, id);
+    if(localStorage.getItem(PREF_KEY)!==id)return false;
+    window.dispatchEvent(new Event(PREF_EVENT));return true;
+  } catch {return false;}
+}
+
+export function subscribeEdgeVoice(listener) {
+  const sync=e=>{if(e.type===PREF_EVENT||(e.type==="storage"&&(e.key===PREF_KEY||e.key===null)))listener(getEdgeVoiceId());};
+  window.addEventListener(PREF_EVENT,sync);window.addEventListener("storage",sync);
+  return()=>{window.removeEventListener(PREF_EVENT,sync);window.removeEventListener("storage",sync);};
 }
 
 /**
