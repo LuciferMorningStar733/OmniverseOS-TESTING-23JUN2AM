@@ -1,251 +1,197 @@
-/**
- * useChatSessions — manages the full lifecycle of chat sessions.
- *
- * Responsibilities:
- *  - Load session list from backend on mount
- *  - Track the active session ID
- *  - Expose create / rename / delete / pin / duplicate / search helpers
- *  - Auto-generate session titles after the first message
- *  - Persist activeSessionId in localStorage for cross-mount continuity
- */
+/** Account-owned chat inventory. Never read or overwrite the old global active ID. */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getAuthToken } from "../lib/api";
 import { sessionApi } from "../lib/sessionApi";
 
-const LS_ACTIVE_SESSION = "omniverse_active_session_id";
-
-function loadPersistedSessionId() {
-  try { return localStorage.getItem(LS_ACTIVE_SESSION) || null; }
-  catch { return null; }
+const MAX_ITEMS = 200;
+const READ_TIMEOUT = 12000;
+const validId = id => typeof id === "string" && id.length > 0 && id.length <= 256 && /^[a-zA-Z0-9_.:-]+$/.test(id);
+const validText = (s,n) => typeof s === "string" && s.length <= n;
+const validTime = s => typeof s === "string" && s.length <= 64 && Number.isFinite(Date.parse(s));
+function sessionRow(s) {
+  if (!s || !validId(s.session_id) || !validText(s.title, 2000) ||
+      !validTime(s.updated_at) || (s.pinned !== undefined && typeof s.pinned !== "boolean") ||
+      (s.preview !== undefined && !validText(s.preview, 120)) ||
+      (s.message_count !== undefined && (!Number.isSafeInteger(s.message_count) || s.message_count < 0))) return null;
+  return { session_id:s.session_id, title:s.title, updated_at:s.updated_at,
+    pinned:s.pinned === true, preview:s.preview || "", message_count:s.message_count ?? 0 };
 }
-
-function persistSessionId(id) {
-  try { if (id) localStorage.setItem(LS_ACTIVE_SESSION, id); else localStorage.removeItem(LS_ACTIVE_SESSION); }
-  catch {}
+function validateList(raw) {
+  if (!Array.isArray(raw) || raw.length > MAX_ITEMS) return null;
+  const rows = raw.map(sessionRow);
+  if (rows.some(r=>!r) || new Set(rows.map(r=>r.session_id)).size !== rows.length) return null;
+  return rows;
 }
+const sortRows = rows => [...rows].sort((a,b)=>(Number(b.pinned)-Number(a.pinned)) || Date.parse(b.updated_at)-Date.parse(a.updated_at));
+const blank = status => ({sessions:[],activeSessionId:null,searchQuery:"",status});
+const retired = () => new Error("Chat session changed");
 
 export function useChatSessions() {
-  const [sessions, setSessions]           = useState([]);
-  const [activeSessionId, _setActiveSessionId] = useState(loadPersistedSessionId);
-  const [loading, setLoading]             = useState(true);
-  const [searchQuery, setSearchQuery]     = useState("");
-  const mountedRef = useRef(true);
-
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-
-  const setActiveSessionId = useCallback((id) => {
-    _setActiveSessionId(id);
-    persistSessionId(id);
-  }, []);
-
-  // ── Load sessions ──────────────────────────────────────────────────────
-  const refresh = useCallback(async (search = searchQuery) => {
+  const owner = useRef(null);
+  const stateRef = useRef(blank("loading"));
+  const [view,setView] = useState(stateRef.current);
+  const current = useCallback(o=>!!o && owner.current===o && !!o.scope && o.scope===getAuthToken(),[]);
+  const publish = useCallback((o,change)=>{
+    if (!current(o)) return false;
+    stateRef.current = {...stateRef.current,...change};
+    setView(stateRef.current);
+    return true;
+  },[current]);
+  const cancelRead = useCallback(o=>{
+    if (!o?.read) return;
+    const read=o.read;
+    o.read=null;
+    clearTimeout(read.timer);
+    read.ctrl.abort();
+    read.finish?.(null);
+  },[]);
+  const refresh = useCallback(async (query)=>{
+    const o=owner.current;
+    if (!current(o)) return;
+    const q=typeof query==="string" ? query.slice(0,500) : stateRef.current.searchQuery;
+    cancelRead(o);
+    const req={ctrl:new AbortController(),timer:null,finish:null};
+    const cancelled=new Promise(resolve=>{req.finish=resolve;});
+    o.read=req;
+    publish(o,{searchQuery:q,sessions:[],status:"loading"});
+    const live=()=>current(o)&&o.read===req&&!req.ctrl.signal.aborted;
+    req.timer=setTimeout(()=>{
+      if (!live()) return;
+      cancelRead(o);
+      publish(o,{status:"unavailable"});
+    },READ_TIMEOUT);
     try {
-      const raw = await sessionApi.list(search);
-      if (!mountedRef.current) return;
-      // Defensive: the backend contract is "always an array", but any hop in
-      // front of it (proxy timeout page, auth-expired JSON body returned with
-      // a 200, transient gateway error, etc.) can hand back a non-array 200
-      // response. Without this guard, every `.map`/`.filter`/`.some` call
-      // downstream (ChatSessionSidebar) throws and crashes the AI Chat /
-      // Debate Mode window. Normalize once, here, at the data boundary.
-      const data = Array.isArray(raw) ? raw : [];
-      setSessions(data);
-      // If no active session (first load / session was deleted), pick first or create one
-      if (data.length === 0) {
-        return; // let caller decide to create a new one
+      const rows=validateList(await Promise.race([sessionApi.list(q,o.scope,req.ctrl.signal),cancelled]));
+      if (!live()) return;
+      if (!rows) { publish(o,{status:"unavailable"}); return; }
+      // A filtered or capped list cannot disprove a selected session's existence.
+      if (!q.trim()) {
+        if (rows.length<MAX_ITEMS) o.known.clear();
+        let active=stateRef.current.activeSessionId;
+        if (!active || (rows.length<MAX_ITEMS && !rows.some(r=>r.session_id===active))) active=rows[0]?.session_id ?? null;
+        publish(o,{activeSessionId:active});
       }
-      return data;
+      for (const row of rows) o.known.set(row.session_id,row);
+      // Keep only bounded verified metadata; the visible rows are independently current.
+      if (o.known.size>400) {
+        const keep=new Map(rows.map(r=>[r.session_id,r]));
+        const active=stateRef.current.activeSessionId;
+        if (o.known.has(active)) keep.set(active,o.known.get(active));
+        o.known=keep;
+      }
+      publish(o,{sessions:rows,status:"ready"});
+      return rows;
     } catch {
-      // Non-blocking — sessions are optional UX enhancement
+      if (live()) publish(o,{status:"unavailable"});
+    } finally {
+      clearTimeout(req.timer);
+      if (o.read===req) o.read=null;
     }
-  }, [searchQuery]);
+  },[cancelRead,current,publish]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      setLoading(true);
-      try {
-        const raw = await sessionApi.list("");
-        if (cancelled || !mountedRef.current) return;
-        // See refresh() above for why this normalization is required.
-        const data = Array.isArray(raw) ? raw : [];
-        setSessions(data);
-        // Validate persisted active session still exists
-        const persistedId = loadPersistedSessionId();
-        const exists = data.some((s) => s.session_id === persistedId);
-        if (!exists) {
-          if (data.length > 0) {
-            setActiveSessionId(data[0].session_id);
-          }
-          // else: caller should create a new session on first send
-        }
-      } catch {
-        // backend may not be available yet — start fresh
-      } finally {
-        if (!cancelled && mountedRef.current) setLoading(false);
-      }
+  useEffect(()=>{
+    function retire(){
+      const old=owner.current;owner.current=null;
+      cancelRead(old);
+      old?.ctrl.abort();
+    }
+    function reset(expired=false){
+      retire();
+      const scope=expired?null:getAuthToken();
+      const o={scope,read:null,ctrl:new AbortController(),known:new Map()};
+      owner.current=o;
+      stateRef.current=blank(scope?"loading":"signed-out");
+      setView(stateRef.current);
+      if (scope) refresh("");
+    }
+    const changed=()=>{if(owner.current?.scope!==getAuthToken()) reset();};
+    const expired=()=>reset(true);
+    const storage=e=>{if(e.key==="omniverse_token"||e.key===null) reset();};
+    window.addEventListener("omniverse:auth-changed",changed);
+    window.addEventListener("omniverse:auth-expired",expired);
+    window.addEventListener("storage",storage);
+    reset();
+    return ()=>{
+      retire();
+      window.removeEventListener("omniverse:auth-changed",changed);
+      window.removeEventListener("omniverse:auth-expired",expired);
+      window.removeEventListener("storage",storage);
     };
-    load();
-    return () => { cancelled = true; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  },[cancelRead,refresh]);
 
-  // ── Search ─────────────────────────────────────────────────────────────
-  const search = useCallback(async (q) => {
-    setSearchQuery(q);
-    await refresh(q);
-  }, [refresh]);
+  const search=useCallback(q=>refresh(q),[refresh]);
+  const setSearchQuery=search;
+  const switchSession=useCallback(id=>{
+    const o=owner.current;
+    if(!current(o)||!o.known.has(id)) return false;
+    publish(o,{activeSessionId:id});
+    return true;
+  },[current,publish]);
+  // All existing mutations capture the same owner and signal. A retired
+  // completion must never update the next workspace's list or selection.
+  const own=useCallback(id=>{
+    const o=owner.current;
+    if(!current(o)||(id!==undefined&&!o.known.has(id))) throw retired();
+    return o;
+  },[current]);
+  const acceptNew=useCallback((o,raw)=>{
+    if(!current(o)) throw retired();
+    const row=sessionRow(raw);
+    if(!row) throw new Error("Chat creation not verified");
+    cancelRead(o);
+    o.known.set(row.session_id,row);
+    publish(o,{sessions:sortRows([row,...stateRef.current.sessions.filter(s=>s.session_id!==row.session_id)]),activeSessionId:row.session_id,status:"ready"});
+    return raw;
+  },[cancelRead,current,publish]);
+  const createSession=useCallback(async(opts={})=>{
+    const o=own();
+    return acceptNew(o,await sessionApi.create(opts,o.scope,o.ctrl.signal));
+  },[acceptNew,own]);
+  const duplicateSession=useCallback(async id=>{
+    const o=own(id);
+    return acceptNew(o,await sessionApi.duplicate(id,o.scope,o.ctrl.signal));
+  },[acceptNew,own]);
+  const renameSession=useCallback(async(id,title)=>{
+    const o=own(id);
+    try { await sessionApi.update(id,{title},o.scope,o.ctrl.signal); }
+    finally { if(current(o)) await refresh(); }
+  },[current,own,refresh]);
+  const deleteSession=useCallback(async id=>{
+    const o=own(id);
+    const result=await sessionApi.delete(id,o.scope,o.ctrl.signal);
+    if(!current(o)) throw retired();
+    if(result?.ok!==true) throw new Error("Chat deletion not verified");
+    o.known.delete(id);
+    if(stateRef.current.activeSessionId===id) publish(o,{activeSessionId:null});
+    await refresh();
+    return true;
+  },[current,own,publish,refresh]);
+  const togglePin=useCallback(async id=>{
+    const o=own(id), pinned=!o.known.get(id).pinned;
+    try { await sessionApi.update(id,{pinned},o.scope,o.ctrl.signal); }
+    finally { if(current(o)) await refresh(); }
+  },[current,own,refresh]);
+  const autoTitle=useCallback(async id=>{
+    try{
+      const o=own(id);
+      const raw=await sessionApi.autoTitle(id,o.scope,o.ctrl.signal);
+      if(!current(o)||raw?.session_id!==id||!validText(raw.title,2000)) return;
+      const row={...o.known.get(id),title:raw.title};
+      o.known.set(id,row);
+      publish(o,{sessions:stateRef.current.sessions.map(s=>s.session_id===id?row:s)});
+      return raw.title;
+    }catch{return;}
+  },[current,own,publish]);
+  const touchSession=useCallback((id,preview="")=>{
+    const o=owner.current;
+    if(!current(o)||!o.known.has(id))return;
+    const row={...o.known.get(id),updated_at:new Date().toISOString(),preview:String(preview).slice(0,120)};
+    o.known.set(id,row);
+    publish(o,{sessions:sortRows(stateRef.current.sessions.map(s=>s.session_id===id?row:s))});
+  },[current,publish]);
 
-  // ── Create ─────────────────────────────────────────────────────────────
-  const createSession = useCallback(async (opts = {}) => {
-    try {
-      const s = await sessionApi.create(opts);
-      if (!mountedRef.current) return s;
-      setSessions((prev) => [s, ...prev]);
-      setActiveSessionId(s.session_id);
-      return s;
-    } catch (err) {
-      throw err;
-    }
-  }, [setActiveSessionId]);
-
-  // ── Switch ─────────────────────────────────────────────────────────────
-  const switchSession = useCallback((sessionId) => {
-    setActiveSessionId(sessionId);
-    // Touch the session so it floats to top
-    sessionApi.update(sessionId, {}).catch(() => {});
-    setSessions((prev) =>
-      prev.map((s) =>
-        s.session_id === sessionId
-          ? { ...s, updated_at: new Date().toISOString() }
-          : s
-      ).sort((a, b) => {
-        if (a.pinned !== b.pinned) return b.pinned ? 1 : -1;
-        return new Date(b.updated_at) - new Date(a.updated_at);
-      })
-    );
-  }, [setActiveSessionId]);
-
-  // ── Rename ─────────────────────────────────────────────────────────────
-  const renameSession = useCallback(async (sessionId, title) => {
-    setSessions((prev) =>
-      prev.map((s) => s.session_id === sessionId ? { ...s, title } : s)
-    );
-    try {
-      await sessionApi.update(sessionId, { title });
-    } catch {
-      await refresh();
-    }
-  }, [refresh]);
-
-  // ── Delete ─────────────────────────────────────────────────────────────
-  const deleteSession = useCallback(async (sessionId) => {
-    // Functional update avoids stale closure over sessions/activeSessionId
-    setSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
-    _setActiveSessionId((currentActive) => {
-      if (currentActive !== sessionId) return currentActive;
-      // Will pick first remaining after filter — resolved in the setSessions above
-      // We can't inspect the new array here, so we defer via a microtask
-      Promise.resolve().then(() => {
-        setSessions((latest) => {
-          const first = latest[0]?.session_id || null;
-          persistSessionId(first);
-          _setActiveSessionId(first);
-          return latest; // no-op change, just to read latest
-        });
-      });
-      return currentActive; // temp, will be updated immediately above
-    });
-    try {
-      await sessionApi.delete(sessionId);
-    } catch {
-      await refresh();
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refresh]);
-
-  // ── Pin / Unpin ────────────────────────────────────────────────────────
-  const togglePin = useCallback(async (sessionId) => {
-    const target = sessions.find((s) => s.session_id === sessionId);
-    if (!target) return;
-    const newPinned = !target.pinned;
-    setSessions((prev) =>
-      prev.map((s) => s.session_id === sessionId ? { ...s, pinned: newPinned } : s)
-        .sort((a, b) => {
-          const ap = s => s.session_id === sessionId ? newPinned : s.pinned;
-          if (ap(a) !== ap(b)) return ap(b) ? 1 : -1;
-          return new Date(b.updated_at) - new Date(a.updated_at);
-        })
-    );
-    try {
-      await sessionApi.update(sessionId, { pinned: newPinned });
-    } catch {
-      await refresh();
-    }
-  }, [sessions, refresh]);
-
-  // ── Duplicate ──────────────────────────────────────────────────────────
-  const duplicateSession = useCallback(async (sessionId) => {
-    try {
-      const newSession = await sessionApi.duplicate(sessionId);
-      if (!mountedRef.current) return;
-      setSessions((prev) => [newSession, ...prev]);
-      setActiveSessionId(newSession.session_id);
-      return newSession;
-    } catch {
-      throw new Error("Failed to duplicate session");
-    }
-  }, [setActiveSessionId]);
-
-  // ── Auto-title ─────────────────────────────────────────────────────────
-  const autoTitle = useCallback(async (sessionId) => {
-    try {
-      const { title } = await sessionApi.autoTitle(sessionId);
-      if (!mountedRef.current || !title) return;
-      setSessions((prev) =>
-        prev.map((s) => s.session_id === sessionId ? { ...s, title } : s)
-      );
-      return title;
-    } catch {
-      // Non-critical — title stays as "New Chat"
-    }
-  }, []);
-
-  // ── Touch session (update updated_at + preview after new message) ──────
-  const touchSession = useCallback((sessionId, preview = "") => {
-    const ts = new Date().toISOString();
-    setSessions((prev) =>
-      prev.map((s) =>
-        s.session_id === sessionId
-          ? {
-              ...s,
-              updated_at: ts,
-              message_count: (s.message_count || 0) + 2,
-              preview: preview.slice(0, 120),
-            }
-          : s
-      ).sort((a, b) => {
-        if (a.pinned !== b.pinned) return b.pinned ? 1 : -1;
-        return new Date(b.updated_at) - new Date(a.updated_at);
-      })
-    );
-  }, []);
-
-  return {
-    sessions,
-    activeSessionId,
-    loading,
-    searchQuery,
-    setSearchQuery,
-    refresh,
-    createSession,
-    switchSession,
-    renameSession,
-    deleteSession,
-    togglePin,
-    duplicateSession,
-    autoTitle,
-    touchSession,
-    search,
-  };
+  // Render-time masking also covers an account token changed without a UI event.
+  const visible=current(owner.current)?view:blank(owner.current?.scope===null?"signed-out":getAuthToken()?"loading":"signed-out");
+  return {...visible,loading:visible.status==="loading",setSearchQuery,refresh,createSession,switchSession,
+    renameSession,deleteSession,togglePin,duplicateSession,autoTitle,touchSession,search};
 }

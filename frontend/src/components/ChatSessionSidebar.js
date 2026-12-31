@@ -11,6 +11,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { conversationSearchApi } from "../lib/intelligenceApi";
+import { getAuthToken } from "../lib/api";
 
 /* ── Utilities ────────────────────────────────────────────────────────── */
 function relativeTime(isoStr) {
@@ -145,7 +146,7 @@ const SessionRow = React.memo(function SessionRow({
   }, []);
 
   const doRename = useCallback((title) => {
-    onRename(session.session_id, title);
+    Promise.resolve().then(()=>onRename(session.session_id, title)).catch(()=>toast.error("Conversation rename could not be confirmed"));
     setRenaming(false);
   }, [session.session_id, onRename]);
 
@@ -275,7 +276,7 @@ const SessionRow = React.memo(function SessionRow({
           anchorRef={kebabRef}
           onClose={() => setMenuOpen(false)}
           onRename={() => setRenaming(true)}
-          onPin={() => onPin(session.session_id)}
+          onPin={() => Promise.resolve().then(()=>onPin(session.session_id)).catch(()=>toast.error("Conversation pin could not be confirmed"))}
           onDuplicate={() => onDuplicate(session.session_id)}
           onDelete={() => onDelete(session.session_id)}
         />
@@ -353,6 +354,8 @@ export default function ChatSessionSidebar({
   sessions,
   activeSessionId,
   loading,
+  inventoryStatus = "ready",
+  onRetry,
   onNewChat,
   onSelect,
   onRename,
@@ -367,52 +370,62 @@ export default function ChatSessionSidebar({
   const [semanticLoading, setSemanticLoading] = useState(false);
   const searchTimeout  = useRef(null);
   const semanticTimeout = useRef(null);
-  const mountedRef    = useRef(true);
+  const semanticRequest = useRef(null);
+  const [semanticUnavailable,setSemanticUnavailable] = useState(false);
+  const [titlePending,setTitlePending] = useState(false);
+  const retireSearch = useCallback(()=>{
+    clearTimeout(searchTimeout.current);clearTimeout(semanticTimeout.current);
+    const old=semanticRequest.current;semanticRequest.current=null;
+    if(old){clearTimeout(old.deadline);old.ctrl.abort();}
+  },[]);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      clearTimeout(searchTimeout.current);
-      clearTimeout(semanticTimeout.current);
-    };
-  }, []);
+  useEffect(()=>{
+    function reset(){retireSearch();setSearchVal("");setSemanticResults(null);setSemanticLoading(false);setSemanticUnavailable(false);setTitlePending(false);}
+    const storage=e=>{if(e.key==="omniverse_token"||e.key===null)reset();};
+    window.addEventListener("omniverse:auth-changed",reset);
+    window.addEventListener("omniverse:auth-expired",reset);
+    window.addEventListener("storage",storage);
+    return()=>{retireSearch();window.removeEventListener("omniverse:auth-changed",reset);window.removeEventListener("omniverse:auth-expired",reset);window.removeEventListener("storage",storage);};
+  },[retireSearch]);
 
-  const handleSearch = useCallback((q) => {
-    setSearchVal(q);
-    clearTimeout(searchTimeout.current);
-    clearTimeout(semanticTimeout.current);
-
-    // Pass to parent (title filter) immediately
-    searchTimeout.current = setTimeout(() => onSearch?.(q), 300);
-
-    // Trigger semantic search when query is ≥ 3 chars
-    if (q.trim().length >= 3) {
-      setSemanticLoading(true);
-      semanticTimeout.current = setTimeout(async () => {
-        try {
-          const data = await conversationSearchApi.search(q.trim(), 10);
-          setSemanticResults(data.results || []);
-        } catch {
-          setSemanticResults(null);
-        } finally {
-          setSemanticLoading(false);
-        }
-      }, 600);
-    } else {
-      setSemanticResults(null);
-      setSemanticLoading(false);
-    }
-  }, [onSearch]);
+  const handleSearch = useCallback((value) => {
+    const q=value.slice(0,500), scope=getAuthToken();
+    retireSearch();
+    setSearchVal(q);setSemanticResults(null);setSemanticUnavailable(false);
+    setSemanticLoading(false);setTitlePending(false);
+    if(!scope)return;
+    const req={scope,ctrl:new AbortController(),deadline:null};
+    semanticRequest.current=req;
+    const live=()=>semanticRequest.current===req&&!req.ctrl.signal.aborted&&getAuthToken()===scope;
+    setTitlePending(true);
+    searchTimeout.current=setTimeout(()=>{if(live()){setTitlePending(false);onSearch?.(q);}},300);
+    if(q.trim().length<3)return;
+    setSemanticLoading(true);
+    semanticTimeout.current=setTimeout(async()=>{
+      if(!live())return;
+      req.deadline=setTimeout(()=>{
+        if(!live())return;
+        req.ctrl.abort();setSemanticLoading(false);setSemanticUnavailable(true);
+      },12000);
+      try{
+        const data=await conversationSearchApi.search(q.trim(),10,scope,req.ctrl.signal);
+        if(!live())return;
+        const rows=data?.results;
+        const valid=Array.isArray(rows)&&rows.length<=10&&data.query===q.trim()&&rows.every(r=>r&&typeof r.session_id==="string"&&r.session_id.length>0&&r.session_id.length<=256&&typeof r.session_title==="string"&&r.session_title.length<=2000&&typeof r.excerpt==="string"&&r.excerpt.length<=1000&&["message","title"].includes(r.match_type)&&(r.updated_at==null||typeof r.updated_at==="string"))&&new Set(rows.map(r=>r.session_id)).size===rows.length;
+        if(valid)setSemanticResults(rows);else setSemanticUnavailable(true);
+      }catch{if(live())setSemanticUnavailable(true);}
+      finally{clearTimeout(req.deadline);if(live())setSemanticLoading(false);}
+    },600);
+  },[onSearch,retireSearch]);
 
   const handleDelete = useCallback(async (sessionId) => {
-    onDelete(sessionId);
-    toast.success("Conversation deleted", { duration: 2000 });
+    try { await onDelete(sessionId); toast.success("Conversation deleted", { duration: 2000 }); }
+    catch { toast.error("Conversation deletion could not be confirmed"); }
   }, [onDelete]);
 
   const handleDuplicate = useCallback(async (sessionId) => {
-    await onDuplicate(sessionId);
-    toast.success("Conversation duplicated", { duration: 2000 });
+    try { await onDuplicate(sessionId); toast.success("Conversation duplicated", { duration: 2000 }); }
+    catch { toast.error("Conversation duplication could not be confirmed"); }
   }, [onDuplicate]);
 
   if (compact) {
@@ -551,7 +564,7 @@ export default function ChatSessionSidebar({
                 <i className="fa-solid fa-spinner fa-spin" style={{ fontSize: 8, marginLeft: 2 }} />
               )}
             </div>
-            {semanticResults === null && !semanticLoading ? null : (
+            {semanticUnavailable ? <div role="status" style={{padding:"8px 12px",fontSize:11,color:"rgba(255,255,255,0.45)"}}>Deep Search unavailable</div> : semanticResults === null && !semanticLoading ? null : (
               semanticResults?.length === 0 ? (
                 <div style={{
                   padding: "8px 12px", fontSize: 11,
@@ -565,7 +578,7 @@ export default function ChatSessionSidebar({
                   <SemanticResultRow
                     key={`sem-${r.session_id}`}
                     result={r}
-                    onSelect={(sid) => { onSelect(sid); handleSearch(""); }}
+                    onSelect={(sid) => { if(onSelect(sid)===false) toast.error("This conversation could not be verified in the current inventory"); else handleSearch(""); }}
                   />
                 ))
               )
@@ -574,7 +587,7 @@ export default function ChatSessionSidebar({
           </div>
         )}
 
-        {loading ? (
+        {loading || titlePending ? (
           <div style={{ padding: "20px 12px" }}>
             {[1, 2, 3].map((i) => (
               <div key={i} style={{
@@ -584,6 +597,10 @@ export default function ChatSessionSidebar({
               }} />
             ))}
             <style>{`@keyframes skeletonPulse { from { opacity: 0.3; } to { opacity: 0.7; } }`}</style>
+          </div>
+        ) : inventoryStatus !== "ready" ? (
+          <div role="status" style={{padding:"16px 12px",color:"rgba(255,255,255,0.5)",fontSize:12}}>
+            {inventoryStatus === "signed-out" ? "Sign in to view chats" : <>Chat list unavailable. <button onClick={()=>onRetry?.()} style={{color:"#00F0FF"}}>Retry</button></>}
           </div>
         ) : sessions.length === 0 ? (
           <div style={{
@@ -675,7 +692,7 @@ export default function ChatSessionSidebar({
         color: "rgba(255,255,255,0.18)", textAlign: "center",
         flexShrink: 0,
       }}>
-        {sessions.length} conversation{sessions.length !== 1 ? "s" : ""}
+        {titlePending ? "Loading chats…" : inventoryStatus === "ready" ? `${sessions.length} conversation${sessions.length !== 1 ? "s" : ""}` : inventoryStatus === "loading" ? "Loading chats…" : "Chat list unavailable"}
       </div>
     </div>
   );

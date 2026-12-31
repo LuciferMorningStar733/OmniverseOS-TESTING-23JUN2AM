@@ -739,6 +739,8 @@ export default function AIChat({windowId}={}) {
     sessions,
     activeSessionId,
     loading: sessionsLoading,
+    status: sessionInventoryStatus,
+    refresh: refreshSessions,
     createSession,
     switchSession,
     renameSession,
@@ -1483,11 +1485,12 @@ export default function AIChat({windowId}={}) {
   }, [createSession,windowId]);
 
   const handleSwitchSession = useCallback((sid) => {
-    if (sid === sessionIdRef.current) return;
+    if (sid === sessionIdRef.current) return true;
+    if (!switchSession(sid)) return false;
     if(windowId)clearPaletteDraft(windowId);
     abortRef.current?.abort();
     msgCountRef.current = 0;
-    switchSession(sid);
+    return true;
   }, [switchSession,windowId]);
 
   return (
@@ -1504,8 +1507,10 @@ export default function AIChat({windowId}={}) {
               sessions={sessions}
               activeSessionId={sessionId}
               loading={sessionsLoading}
+              inventoryStatus={sessionInventoryStatus}
+              onRetry={refreshSessions}
               onNewChat={() => { handleNewChat(); setShowMobileHistory(false); }}
-              onSelect={(sid) => { handleSwitchSession(sid); setShowMobileHistory(false); }}
+              onSelect={(sid) => { const selected=handleSwitchSession(sid); if(selected) setShowMobileHistory(false); return selected; }}
               onRename={renameSession}
               onPin={togglePin}
               onDuplicate={duplicateSession}
@@ -1523,6 +1528,8 @@ export default function AIChat({windowId}={}) {
             sessions={sessions}
             activeSessionId={sessionId}
             loading={sessionsLoading}
+              inventoryStatus={sessionInventoryStatus}
+              onRetry={refreshSessions}
             onNewChat={handleNewChat}
             onSelect={handleSwitchSession}
             onRename={renameSession}

@@ -13,8 +13,8 @@ import { api } from "./api";
 // ── Conversation Archaeology ──────────────────────────────────────────────
 export const conversationSearchApi = {
   /** Semantic search across all chat sessions + messages */
-  search: (query, limit = 8) =>
-    api.post("/ai/search/conversations", { query, limit }).then((r) => r.data),
+  search: (query, limit = 8, scope, signal) =>
+    api.post("/ai/search/conversations", { query, limit }, { expectedAuthScope: scope, signal }).then((r) => r.data),
 };
 
 // ── Project DNA ───────────────────────────────────────────────────────────
