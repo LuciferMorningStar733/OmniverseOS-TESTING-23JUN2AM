@@ -723,6 +723,13 @@ function VoiceSession({scope}) {
   const finalizedUntilRef   = useRef(0);
   const abortRef            = useRef(null);
   const cancelSpeechRef     = useRef(null);
+  const speechOwnerRef      = useRef(null);
+  // Clear ownership before calling a potentially synchronous cancellation.
+  const detachSpeech=useCallback(()=>{
+    const cancel=cancelSpeechRef.current;
+    cancelSpeechRef.current=null;speechOwnerRef.current=null;
+    cancel?.();
+  },[]);
   const orbSwipeTouchY      = useRef(null);
   const conversationRef     = useRef([]);
   const settingsRef         = useRef(settings);
@@ -767,10 +774,6 @@ function VoiceSession({scope}) {
   // Keep refs in sync
   useEffect(() => { conversationRef.current = conversation; }, [conversation]);
   useEffect(() => { settingsRef.current = settings; }, [settings]);
-  useEffect(()=>subscribeVoiceSettings(next=>{
-    const merged={...settingsRef.current,...sharedSpeechPreferences(next)};
-    settingsRef.current=merged;setSettings(merged);
-  }),[]);
   useEffect(() => { windowsRef.current = windows; }, [windows]);
   useEffect(() => { activeIdRef.current = activeId; }, [activeId]);
 
@@ -827,10 +830,10 @@ function VoiceSession({scope}) {
       if(r){r.onresult=null;r.onerror=null;r.onend=null;try{r.abort();}catch{try{r.stop();}catch{}}}
     }
     bargeInActiveRef.current=false;
-    cancelSpeechRef.current?.();cancelSpeechRef.current=null;
+    detachSpeech();
     cancelAnimationFrame(animFrameRef.current);animFrameRef.current=null;
     transcriptRef.current="";conversationRef.current=[];
-  },[]);
+  },[detachSpeech]);
   useLayoutEffect(()=>{
     mountedRef.current=true;
     const revoke=e=>{if(authTransition(e)){retiredRef.current=true;retire();}};
@@ -868,7 +871,7 @@ function VoiceSession({scope}) {
       clearTimeout(timeoutTimerRef.current);
       clearTimeout(silenceTimerRef.current);
       clearTimeout(previewTimerRef.current);
-      cancelSpeechRef.current?.();
+      detachSpeech();
       abortRef.current?.abort();
       stopBargeInDetector();
       stopWakeWord();
@@ -933,11 +936,11 @@ function VoiceSession({scope}) {
       const r=ref.current;ref.current=null;
       if(r){r.onend=null;r.onerror=null;r.onresult=null;try{r.abort();}catch{try{r.stop();}catch{}}}
     }
-    cancelSpeechRef.current?.();cancelSpeechRef.current=null;
+    detachSpeech();
     transcriptRef.current="";
     setTranscript("");setInterimText("");setPhase("idle");
     setDetectedEmotion("neutral");setIsLivePreviewing(false);setPreviewingVoice(null);
-  },[setPhase, closeMemoryContext]);
+  },[setPhase, closeMemoryContext,detachSpeech]);
 
   const resetConversation = useCallback((silent = false) => {
     if(!active())return;
@@ -1029,31 +1032,29 @@ function VoiceSession({scope}) {
     const chosen={...settingsRef.current,...patch};
     clearTimeout(previewTimerRef.current);
     previewTimerRef.current = setTimeout(() => {
-      if(!active()||phaseRef.current!=="idle")return;
+      previewTimerRef.current=null;
+      if(!active()||phaseRef.current!=="idle"||startedRef.current||chosen.voiceEngine!==settingsRef.current.voiceEngine)return;
       clearTimeout(autoListenTimerRef.current);
-      cancelSpeechRef.current?.();
-      cancelSpeechRef.current = null;
+      const gen=++speechGenerationRef.current;
+      detachSpeech();
+      if(!active()||gen!==speechGenerationRef.current||chosen.voiceEngine!==settingsRef.current.voiceEngine)return;
       setPreviewingVoice(null);
-
-      if(chosen.voiceEngine!==settingsRef.current.voiceEngine)return;
       const merged=chosen;
       const phrase = "Testing — this is Cortex speaking.";
-      const done = () => { if (mountedRef.current) setIsLivePreviewing(false); };
+      const owner={kind:"preview",gen};speechOwnerRef.current=owner;
+      const owns=()=>active()&&speechGenerationRef.current===gen&&speechOwnerRef.current===owner;
+      const done=()=>{if(!owns())return false;speechOwnerRef.current=null;cancelSpeechRef.current=null;setIsLivePreviewing(false);return true;};
       setIsLivePreviewing(true);
-
-      const gen=++speechGenerationRef.current;
       setVoiceError(null);
       const {cancel}=speakCortex(phrase,{
         generationRef:speechGenerationRef,speechGeneration:gen,
         voiceEngine:merged.voiceEngine,streamVoiceId:merged.streamVoiceId,
         preferredVoiceName:merged.preferredVoiceName,allowFish:fishEnabledRef.current,
         rate:merged.rate,pitch:merged.pitch,volume:merged.volume,
-        onEnd:()=>{if(gen===speechGenerationRef.current)done();},
-        onError:err=>{
-          if(active()&&gen===speechGenerationRef.current){done();setVoiceError(err.message);toast.error(err.message);}
-        },
+        onEnd:done,
+        onError:err=>{if(done()){setVoiceError(err.message);toast.error(err.message);}},
       });
-      cancelSpeechRef.current=cancel;
+      if(owns())cancelSpeechRef.current=cancel;else cancel();
 
     }, 250);
 
@@ -1075,8 +1076,7 @@ function VoiceSession({scope}) {
     speechGenerationRef.current += 1;
     stopBargeInDetector();
     clearTimeout(autoListenTimerRef.current);
-    cancelSpeechRef.current?.();
-    cancelSpeechRef.current = null;
+    detachSpeech();
     if (mountedRef.current) {
       setPhase("idle");
       setIsLivePreviewing(false);
@@ -1093,17 +1093,17 @@ function VoiceSession({scope}) {
 
     const speechGeneration = ++speechGenerationRef.current;
     const s = settingsRef.current;
+    detachSpeech();
+    if(!active()||speechGeneration!==speechGenerationRef.current||s.voiceEngine!==settingsRef.current.voiceEngine)return;
     setDetectedEmotion(detectEmotion(rawText));
-    if (mountedRef.current) setPhase("thinking");
-
-    cancelSpeechRef.current?.();
-    cancelSpeechRef.current = null;
+    setPhase("thinking");
+    const owner={kind:"response",gen:speechGeneration};speechOwnerRef.current=owner;
+    const owns=()=>active()&&speechGenerationRef.current===speechGeneration&&speechOwnerRef.current===owner;
+    const finish=()=>{if(!owns())return false;speechOwnerRef.current=null;cancelSpeechRef.current=null;return true;};
 
     const handleEnd = () => {
-      if (speechGeneration !== speechGenerationRef.current) return;
+      if(!finish())return;
       stopBargeInDetector();
-      cancelSpeechRef.current = null;
-      if (!mountedRef.current) return;
       setPhase("idle");
       setDetectedEmotion("neutral");
       if (settingsRef.current.autoResumeListen && settingsRef.current.continuousConversation) {
@@ -1122,17 +1122,17 @@ function VoiceSession({scope}) {
       voiceEngine:s.voiceEngine,streamVoiceId:s.streamVoiceId,preferredVoiceName:s.preferredVoiceName,
       allowFish:fishEnabledRef.current,rate:s.rate,pitch:s.pitch,volume:s.volume,
       onStart:()=>{
-        if(active()&&speechGeneration===speechGenerationRef.current){setPhase("speaking");startBargeInDetector();}
+        if(owns()){setPhase("speaking");startBargeInDetector();}
       },
       onEnd:handleEnd,
       onError:err=>{
-        if(!active()||speechGeneration!==speechGenerationRef.current)return;
-        stopBargeInDetector();cancelSpeechRef.current=null;
+        if(!finish())return;
+        stopBargeInDetector();
         setPhase("idle");setDetectedEmotion("neutral");
         setVoiceError(err.message);
       },
     });
-    cancelSpeechRef.current=cancel;
+    if(owns())cancelSpeechRef.current=cancel;else cancel();
 
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1161,10 +1161,9 @@ function VoiceSession({scope}) {
     clearTimeout(previewTimerRef.current);
     intentionalStopRef.current = false; // fresh session — any onend is unexpected until we say otherwise
 
-    if (cancelSpeechRef.current) {
+    if (speechOwnerRef.current||cancelSpeechRef.current) {
       speechGenerationRef.current++;
-      cancelSpeechRef.current?.();
-      cancelSpeechRef.current = null;
+      detachSpeech();
       setIsLivePreviewing(false);setPreviewingVoice(null);
     }
 
@@ -1471,7 +1470,7 @@ function VoiceSession({scope}) {
       setPhase("idle");setTurnMemoryCount(0);
       toast.error("Failed to start microphone. Please try again.");
     }
-  }, [speakBrowser, openApp, appendToConversation, resetConversation, active, scope, queueCapture, setPhase]);
+  }, [speakBrowser, openApp, appendToConversation, resetConversation, active, scope, queueCapture, setPhase,detachSpeech]);
 
   useEffect(() => { startListeningRef.current = startListening; }, [startListening]);
 
@@ -1570,6 +1569,32 @@ function VoiceSession({scope}) {
     }
   }, []);
 
+  useLayoutEffect(()=>subscribeVoiceSettings(next=>{
+    if(!active())return;
+    const previous=settingsRef.current;
+    const merged={...previous,...sharedSpeechPreferences(next)};
+    settingsRef.current=merged;
+    if(previous.voiceEngine!==merged.voiceEngine){
+      // Invalidate speech and its generation-gated post-speech mic resume.
+      // Do not touch captureGeneration, pending AI response or unrelated
+      // capture timers (e.g. recognition retry or deliberate interruption).
+      speechGenerationRef.current++;
+      clearTimeout(previewTimerRef.current);previewTimerRef.current=null;
+      const owner=speechOwnerRef.current;
+      detachSpeech();
+      if(previous.voiceEngine==="fish"){
+        fishEnabledRef.current=false;setFishEnabled(false);
+      }
+      setIsLivePreviewing(false);setPreviewingVoice(null);setVoiceError(null);
+      if(owner?.kind==="response"){
+        stopBargeInDetector();
+        if(phaseRef.current==="speaking"||phaseRef.current==="thinking")setPhase("idle");
+        setDetectedEmotion("neutral");
+      }
+    }
+    setSettings(merged);
+  }),[active,detachSpeech,setPhase,stopBargeInDetector]);
+
   const startBargeInDetector = useCallback(() => {
     if(!active())return;
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -1611,15 +1636,14 @@ function VoiceSession({scope}) {
           bargeInRecogRef.current  = null;
           try { r.stop(); } catch {}
 
-          // Stop TTS immediately
-          cancelSpeechRef.current?.();
-          cancelSpeechRef.current = null;
+          // Stop TTS immediately; retire callbacks before invoking cancel.
+          speechGenerationRef.current += 1;
+          detachSpeech();
           clearTimeout(autoListenTimerRef.current);
           if (mountedRef.current) {
             setPhase("idle");
             setDetectedEmotion("neutral");
           }
-          speechGenerationRef.current += 1;
           // Brief pause then start main recognition with the words already
           // captured by the detector, so the interruption becomes the next
           // turn instead of being silently discarded.
@@ -1745,22 +1769,24 @@ function VoiceSession({scope}) {
 
   // ── Voice preview ─────────────────────────────────────────────────────────
   const runGalleryPreview = useCallback((id, phrase, preferences) => {
-    if (!active() || phaseRef.current !== "idle" || startedRef.current) return;
+    if (!active() || phaseRef.current !== "idle" || startedRef.current||preferences.voiceEngine!==settingsRef.current.voiceEngine) return;
     const gen=++speechGenerationRef.current;
     clearTimeout(previewTimerRef.current);clearTimeout(autoListenTimerRef.current);
-    cancelSpeechRef.current?.();cancelSpeechRef.current=null;
+    detachSpeech();
+    if(!active()||gen!==speechGenerationRef.current||preferences.voiceEngine!==settingsRef.current.voiceEngine)return;
     setIsLivePreviewing(false);
     if (previewingVoice === id) {setPreviewingVoice(null);return;}
     setPreviewingVoice(id);setVoiceError(null);
-    const owns=()=>active()&&speechGenerationRef.current===gen;
-    const done=()=>{if(owns()){setPreviewingVoice(null);cancelSpeechRef.current=null;}};
+    const owner={kind:"gallery",gen};speechOwnerRef.current=owner;
+    const owns=()=>active()&&speechGenerationRef.current===gen&&speechOwnerRef.current===owner;
+    const done=()=>{if(!owns())return false;speechOwnerRef.current=null;cancelSpeechRef.current=null;setPreviewingVoice(null);return true;};
     const {cancel}=speakCortex(phrase,{
       ...preferences,generationRef:speechGenerationRef,speechGeneration:gen,
       onEnd:done,
-      onError:err=>{if(owns()){done();setVoiceError(err.message);toast.error(err.message);}},
+      onError:err=>{if(done()){setVoiceError(err.message);toast.error(err.message);}},
     });
     if(owns())cancelSpeechRef.current=cancel;else cancel();
-  },[active,previewingVoice]);
+  },[active,previewingVoice,detachSpeech]);
 
   const handleVoicePreview = useCallback((voiceName) => {
     runGalleryPreview(voiceName,"Hello, I'm Cortex. Ready to assist.",{

@@ -533,3 +533,74 @@ test("Edge preference failed storage cannot claim saved or change selection",()=
  const set=jest.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw Error("disabled");});
  try{fireEvent.change(control,{target:{value:"en-GB-RyanNeural"}});expect(screen.getByRole("alert")).toHaveTextContent("Edge voice preference could not be saved");expect(control.value).toBe("en-US-AvaNeural");}finally{set.mockRestore();}
 });
+
+test("A/B/A route changes cancel queued explicit preview without provider dispatch",async()=>{
+ jest.useFakeTimers();commitVoiceSettings({voiceEngine:"edge"});
+ await act(async()=>render(<><Settings/><Voice/></>));const voice=within(screen.getByTestId("voice-app")),settings=within(screen.getByTestId("settings-app"));
+ fireEvent.click(voice.getByRole("button",{name:"NEURAL ENGINE"}));
+ fireEvent.click(voice.getByRole("button",{name:"Preview selected speech preference"}));
+ fireEvent.click(settings.getByRole("button",{name:/Kokoro/}));fireEvent.click(settings.getByRole("button",{name:/Edge Neural/}));
+ act(()=>jest.advanceTimersByTime(1000));expect(speakCortex).not.toHaveBeenCalled();
+ fireEvent.click(voice.getByRole("button",{name:"Preview selected speech preference"}));act(()=>jest.advanceTimersByTime(250));expect(speakCortex).toHaveBeenCalledTimes(1);expect(speakCortex.mock.calls[0][1].voiceEngine).toBe("edge");
+});
+test("route switch cancels active preview once; late callbacks cannot clear a new preview or surface stale error",async()=>{
+ jest.useFakeTimers();commitVoiceSettings({voiceEngine:"edge"});
+ const calls=[];speakCortex.mockImplementation((_,opts)=>{const cancel=jest.fn(()=>opts.onError(Error("Cancelled old preview")));calls.push({opts,cancel});return {cancel};});
+ await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"NEURAL ENGINE"}));
+ const preview=()=>screen.getByRole("button",{name:"Preview selected speech preference"});
+ fireEvent.click(preview());act(()=>jest.advanceTimersByTime(250));expect(preview()).toBeDisabled();
+ act(()=>commitVoiceSettings({voiceEngine:"kokoro"}));expect(calls[0].cancel).toHaveBeenCalledTimes(1);expect(preview()).toBeEnabled();
+ fireEvent.click(preview());act(()=>jest.advanceTimersByTime(250));expect(calls[1].opts.voiceEngine).toBe("kokoro");
+ act(()=>{calls[0].opts.onEnd();calls[0].opts.onError(Error("Old preview late failure"));});expect(preview()).toBeDisabled();
+ act(()=>calls[1].opts.onEnd());expect(preview()).toBeEnabled();expect(calls[1].cancel).not.toHaveBeenCalled();
+});
+test("Fish explicit enablement retires when leaving selected route, even A/B/A in one act",async()=>{
+ jest.useFakeTimers();commitVoiceSettings({voiceEngine:"fish"});
+ await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"NEURAL ENGINE"}));
+ fireEvent.click(screen.getByRole("button",{name:/Enable Fish Audio for this session/}));
+ act(()=>{commitVoiceSettings({voiceEngine:"edge"});commitVoiceSettings({voiceEngine:"fish"});});
+ expect(screen.getByRole("button",{name:/Enable Fish Audio for this session/})).toHaveAttribute("aria-pressed","false");
+ fireEvent.click(screen.getByRole("button",{name:"Preview selected speech preference"}));act(()=>jest.advanceTimersByTime(250));
+ expect(speakCortex.mock.calls[0][1]).toMatchObject({voiceEngine:"fish",allowFish:false});
+});
+test.each(["startup","playback"])("route switch retires response %s without automatic replay or microphone restart",async(stage)=>{
+ jest.useFakeTimers();const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockImplementation(async(data,delta)=>delta("Fixture completed response"));
+ let opts;const cancel=jest.fn(()=>opts.onEnd());speakCortex.mockImplementation((_,o)=>{opts=o;return {cancel};});
+ commitVoiceSettings({voiceEngine:"edge",voiceFeedback:true,autoResumeListen:true,continuousConversation:true});
+ try{
+  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"Fixture microphone"}));
+  const r=fake.instances[0];act(()=>utter(r,"tell me a story"));await act(async()=>{await r.onend();});
+  if(stage==="playback")act(()=>opts.onStart());
+  act(()=>commitVoiceSettings({voiceEngine:"kokoro"}));expect(cancel).toHaveBeenCalledTimes(1);
+  act(()=>{opts.onStart();opts.onEnd();opts.onError(Error("late fixture failure"));jest.advanceTimersByTime(2000);});expect(fake.instances).toHaveLength(1);expect(speakCortex).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button",{name:/MISSION LOG/}));expect(screen.getByText("Fixture completed response")).toBeInTheDocument();
+ }finally{stream.mockRestore();fake.restore();}
+});
+test("completed response route switch invalidates queued speech-owned resume but does not recancel completed handle",async()=>{
+ jest.useFakeTimers();const fake=installRecognition(),stream=jest.spyOn(aiApi,"chatStreamResilient").mockImplementation(async(data,delta)=>delta("Fixture answer"));
+ let opts;const cancel=jest.fn();speakCortex.mockImplementation((_,o)=>{opts=o;return {cancel};});
+ commitVoiceSettings({voiceEngine:"edge",voiceFeedback:true,autoResumeListen:true,continuousConversation:true});
+ try{
+  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"Fixture microphone"}));const r=fake.instances[0];act(()=>utter(r,"tell me a story"));await act(async()=>{await r.onend();});
+  act(()=>{opts.onStart();opts.onEnd();});act(()=>commitVoiceSettings({voiceEngine:"kokoro"}));act(()=>jest.advanceTimersByTime(2000));
+  expect(fake.instances).toHaveLength(1);expect(cancel).not.toHaveBeenCalled();
+ }finally{stream.mockRestore();fake.restore();}
+});
+test("route switch during recognition and unrelated AI generation preserves both and speaks only current route",async()=>{
+ const fake=installRecognition();let finish,signal;const stream=jest.spyOn(aiApi,"chatStreamResilient").mockImplementation((data,delta,status,s)=>{signal=s;return new Promise(resolve=>{finish=()=>{delta("Fixture response after selection");resolve();};});});
+ commitVoiceSettings({voiceEngine:"edge",voiceFeedback:true,autoResumeListen:false});
+ try{
+  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"Fixture microphone"}));const r=fake.instances[0];
+  act(()=>commitVoiceSettings({voiceEngine:"kokoro"}));expect(r.abort).not.toHaveBeenCalled();expect(r.stop).not.toHaveBeenCalled();
+  act(()=>utter(r,"tell me a story"));await act(async()=>{r.onend();});expect(stream).toHaveBeenCalledTimes(1);
+  act(()=>commitVoiceSettings({voiceEngine:"edge"}));expect(signal.aborted).toBe(false);expect(speakCortex).not.toHaveBeenCalled();
+  await act(async()=>finish());expect(speakCortex).toHaveBeenCalledTimes(1);expect(speakCortex.mock.calls[0][1].voiceEngine).toBe("edge");
+ }finally{stream.mockRestore();fake.restore();}
+});
+test("route switch during synchronous manager startup cancels returned obsolete handle, no stale callback effects",async()=>{
+ jest.useFakeTimers();commitVoiceSettings({voiceEngine:"edge"});let opts;const cancel=jest.fn();
+ speakCortex.mockImplementation((_,o)=>{opts=o;commitVoiceSettings({voiceEngine:"kokoro"});return {cancel};});
+ await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"NEURAL ENGINE"}));
+ fireEvent.click(screen.getByRole("button",{name:"Preview selected speech preference"}));act(()=>jest.advanceTimersByTime(250));expect(cancel).toHaveBeenCalledTimes(1);
+ act(()=>opts.onError(Error("late fixture")));expect(screen.getByRole("button",{name:"Preview selected speech preference"})).toBeEnabled();
+});
