@@ -484,7 +484,7 @@ function Desktop() {
             if (!app) return null;
             return (
               <Window key={w.id} win={w}>
-                <app.Component />
+                <app.Component windowId={w.id} />
               </Window>
             );
           })}

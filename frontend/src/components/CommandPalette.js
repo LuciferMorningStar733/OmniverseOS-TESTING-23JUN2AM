@@ -5,6 +5,7 @@ import { useOS } from "../context/OSContext";
 import { APPS } from "../lib/apps";
 import { getAuthToken } from "../lib/api";
 import { readPaletteSearch } from "../lib/paletteSearchEvidence";
+import {clearPaletteDraft,stagePaletteDraft} from "../lib/paletteDraft";
 import { parseActions, executeActions, buildActionSummary } from "../lib/cortexActions";
 import { playKeyTick, playWindowOpen } from "../lib/soundEngine";
 
@@ -154,12 +155,15 @@ export default function CommandPalette() {
   useLayoutEffect(()=>{
     if(!paletteOpen)return;
     activationRef.current=false;
+    clearPaletteDraft();
     const opener=document.activeElement,panel=panelRef.current;
     inputRef.current?.focus({preventScroll:true});
     return()=>{
       if((panel?.contains(document.activeElement)||document.activeElement===document.body)&&opener?.isConnected&&opener!==document.body)opener.focus?.({preventScroll:true});
     };
   },[paletteOpen]);
+
+  useLayoutEffect(()=>()=>clearPaletteDraft(),[]);
 
   // ── Cycle placeholder examples ─────────────────────────────────────────
   useEffect(() => {
@@ -237,7 +241,7 @@ export default function CommandPalette() {
         source:   'cortex',
         id:       'cortex-query',
         title:    q.trim(),
-        subtitle: 'Ask Cortex · natural language · AI-powered',
+        subtitle: 'Review in Cortex · send when ready',
         score:    1000,
         payload:  { type: 'cortex', text: q.trim() },
       });
@@ -324,13 +328,15 @@ export default function CommandPalette() {
     }
 
     if (p.type === 'cortex') {
-      // Route to AI Chat with the query pre-seeded
+      const draft=stagePaletteDraft(p.text,scopeRef.current,windows);
+      if(!draft){
+        activationRef.current=false;
+        window.dispatchEvent(new CustomEvent('cortex:toast',{detail:{text:'Could not prepare the prompt. Open one chat window and try again.'}}));
+        return;
+      }
       setPaletteOpen(false);
       setQ('');
-      openApp('chat');
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('cortex:prompt', { detail: { text: p.text } }));
-      }, 280);
+      openApp('chat',draft.targetId);
       return;
     }
 

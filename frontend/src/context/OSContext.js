@@ -19,6 +19,7 @@ import { rememberActiveApp, rememberLastUrl, memClear } from "../lib/memoryEngin
 import { autoRestore, saveSnapshot, loadSnapshot, getAutoSnapshot, deleteSnapshot } from "../lib/workspaceSnapshot";
 import { playWindowOpen, playWindowClose, playNotification } from "../lib/soundEngine";
 import { cortexScheduler } from "../lib/cortexScheduler";
+import {clearPaletteDraft,clearPaletteDraftExcept} from "../lib/paletteDraft";
 
 const OSContext = createContext(null);
 
@@ -230,7 +231,8 @@ export const OSProvider = ({ children }) => {
   }, [captureIdentity,identityTicketCurrent,bindIdentity]);
 
   // ── window manager ───────────────────────────────────────────────────────────
-  const openApp = useCallback((appId) => {
+  const openApp = useCallback((appId, requestedChatId) => {
+    if(appId!=="chat")clearPaletteDraft();
     let newZ = 0;
     setZCounter((z) => { newZ = z + 1; return newZ; });
     setWindows((prev) => {
@@ -241,7 +243,7 @@ export const OSProvider = ({ children }) => {
           w.id === existing.id ? { ...w, z: newZ, minimized: false } : w
         );
       }
-      const id = `${appId}-${Date.now()}`;
+      const id = appId==="chat"&&typeof requestedChatId==="string"&&/^chat-palette-\d+-\d+$/.test(requestedChatId)&&!prev.some(w=>w.id===requestedChatId) ? requestedChatId : `${appId}-${Date.now()}`;
       setActiveId(id);
       const vw = window.innerWidth;
       const vh = window.innerHeight;
@@ -297,6 +299,7 @@ export const OSProvider = ({ children }) => {
   }, []);
 
   const closeWindow = useCallback((id) => {
+    clearPaletteDraft(id);
     playWindowClose();
     setWindows((prev) => {
       const win = prev.find((w) => w.id === id);
@@ -306,6 +309,7 @@ export const OSProvider = ({ children }) => {
   }, []);
 
   const focusWindow = useCallback((id) => {
+    clearPaletteDraftExcept(id);
     let newZ = 0;
     setZCounter((z) => { newZ = z + 1; return newZ; });
     setActiveId(id);
@@ -327,6 +331,7 @@ export const OSProvider = ({ children }) => {
   }, []);
 
   const minimize = useCallback((id) => {
+    clearPaletteDraft(id);
     setWindows((prev) =>
       prev.map((w) => w.id === id ? { ...w, minimized: true } : w)
     );
@@ -347,6 +352,7 @@ export const OSProvider = ({ children }) => {
     const handleCloseApp = (e) => {
       const appId = e.detail?.appId || e.detail;
       if (appId) {
+        if(appId==="chat")clearPaletteDraft();
         setWindows((prev) => {
           const win = prev.find((w) => w.app === appId);
           if (win) {
@@ -396,6 +402,7 @@ export const OSProvider = ({ children }) => {
   // - Records a `workspace_restore` event in the activity timeline
   const restoreFromWindowsList = useCallback((snapWindows) => {
     if (!Array.isArray(snapWindows) || snapWindows.length === 0) return 0;
+    clearPaletteDraft();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const seen = new Set();

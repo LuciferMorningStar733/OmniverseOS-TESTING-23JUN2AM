@@ -18,6 +18,8 @@ import { playAIProcess, playAIReady } from "../lib/soundEngine";
 import { useChatSessions } from "../hooks/useChatSessions";
 import ChatSessionSidebar from "../components/ChatSessionSidebar";
 import ContextChips from "./AIChat/components/ContextChips";
+import PaletteDraftReview from "./AIChat/components/PaletteDraftReview";
+import {clearPaletteDraft} from "../lib/paletteDraft";
 import useChatStream from "./AIChat/hooks/useChatStream";
 import ModelSelect, { MODEL_OPTIONS } from "./AIChat/components/ModelSelector";
 import ChatHeader, { StatusPanel } from "./AIChat/components/ChatHeader";
@@ -690,7 +692,7 @@ function ActiveProviderBadge({ provider, prevProvider }) {
 }
 
 /* ── Main component ──────────────────────────────────────────────────────────── */
-export default function AIChat() {
+export default function AIChat({windowId}={}) {
   const [messages, setMessages]             = useState([]);
   const [input, setInput]                   = useState("");
   const [streaming, setStreaming]           = useState(false);
@@ -1465,6 +1467,7 @@ export default function AIChat() {
 
   // ── Session handlers ──────────────────────────────────────────────────────
   const handleNewChat = useCallback(async () => {
+    if(windowId)clearPaletteDraft(windowId);
     abortRef.current?.abort();
     setMessages([]);
     setRelevantMemories([]);
@@ -1477,14 +1480,15 @@ export default function AIChat() {
     } catch {
       // createSession already handles errors
     }
-  }, [createSession]);
+  }, [createSession,windowId]);
 
   const handleSwitchSession = useCallback((sid) => {
     if (sid === sessionIdRef.current) return;
+    if(windowId)clearPaletteDraft(windowId);
     abortRef.current?.abort();
     msgCountRef.current = 0;
     switchSession(sid);
-  }, [switchSession]);
+  }, [switchSession,windowId]);
 
   return (
     <div className="flex h-full w-full text-white overflow-hidden" data-testid="ai-chat-app">
@@ -2201,6 +2205,10 @@ export default function AIChat() {
         </div>
       )}
 
+      <PaletteDraftReview windowId={windowId} activeId={activeId} windows={windows}
+        sessionId={sessionId} sessionLoading={sessionsLoading}
+        busy={streaming||isRecording||!!clarification||!!pendingMessage} hasComposerText={input.length>0}
+        onSend={text=>{voiceModeRef.current=false;send(text);}} />
       {/* Input bar */}
       <div data-testid="ai-chat-input" className="pt-3 px-3 pb-input-safe border-t border-white/10 flex items-center gap-2 flex-shrink-0">
         {/* Mic button */}
