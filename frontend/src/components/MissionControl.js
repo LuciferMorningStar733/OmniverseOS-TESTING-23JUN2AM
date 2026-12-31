@@ -91,7 +91,7 @@ function WindowCard({ win, index, isActive, onFocus, onClose, onMinimize }) {
             <div className="min-w-0">
               <div className="font-heading text-sm truncate">{app.name}</div>
               <div className="font-mono text-[10px] text-slate-500 uppercase tracking-widest">
-                {win.maximized ? "Maximized" : "Window"} / {Math.round(win.w)}x{Math.round(win.h)}
+                {isActive ? "Focused · " : ""}{win.maximized ? "Maximized" : "Window"} / {Math.round(win.w)}x{Math.round(win.h)}
               </div>
             </div>
           </div>
@@ -227,7 +227,7 @@ export default function MissionControl({ open, onClose }) {
               </div>
               <div className="flex items-center gap-2">
                 <span className="font-mono text-[11px] text-slate-500">
-                  {visibleWindows.length} active / {minimizedWindows.length} minimized
+                  {visibleWindows.length} visible / {minimizedWindows.length} minimized
                 </span>
                 <button
                   type="button"
@@ -261,7 +261,7 @@ export default function MissionControl({ open, onClose }) {
                   <div className="h-full min-h-[220px] flex flex-col items-center justify-center rounded-xl border border-white/10 bg-white/[0.035] gap-4">
                     <div className="text-center">
                       <i className="fa-solid fa-layer-group text-3xl text-[#00F0FF]/45 mb-3" />
-                      <div className="font-heading text-lg text-white">No active windows</div>
+                      <div className="font-heading text-lg text-white">No visible windows</div>
                       <p className="text-xs text-slate-500 font-mono mt-1">
                         Restore your last session or launch an app to begin.
                       </p>
