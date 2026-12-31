@@ -45,6 +45,13 @@ export function useChatSessions() {
     read.ctrl.abort();
     read.finish?.(null);
   },[]);
+  const cancelSelection = useCallback(o=>{
+    const req=o?.selection;
+    if(!req)return;
+    o.selection=null;
+    req.ctrl.abort();
+    req.finish?.(null);
+  },[]);
   const refresh = useCallback(async (query)=>{
     const o=owner.current;
     if (!current(o)) return;
@@ -79,7 +86,10 @@ export function useChatSessions() {
         if (o.known.has(active)) keep.set(active,o.known.get(active));
         o.known=keep;
       }
-      publish(o,{sessions:rows,status:"ready"});
+      const active=stateRef.current.activeSessionId;
+      const selected=!q.trim()&&rows.length===MAX_ITEMS&&!rows.some(r=>r.session_id===active)&&o.known.get(active);
+      const visibleRows=selected?sortRows([...rows.slice(0,MAX_ITEMS-1),selected]):rows;
+      publish(o,{sessions:visibleRows,status:"ready"});
       return rows;
     } catch {
       if (live()) publish(o,{status:"unavailable"});
@@ -93,12 +103,13 @@ export function useChatSessions() {
     function retire(){
       const old=owner.current;owner.current=null;
       cancelRead(old);
+      cancelSelection(old);
       old?.ctrl.abort();
     }
     function reset(expired=false){
       retire();
       const scope=expired?null:getAuthToken();
-      const o={scope,read:null,ctrl:new AbortController(),known:new Map()};
+      const o={scope,read:null,selection:null,ctrl:new AbortController(),known:new Map()};
       owner.current=o;
       stateRef.current=blank(scope?"loading":"signed-out");
       setView(stateRef.current);
@@ -117,16 +128,59 @@ export function useChatSessions() {
       window.removeEventListener("omniverse:auth-expired",expired);
       window.removeEventListener("storage",storage);
     };
-  },[cancelRead,refresh]);
+  },[cancelRead,cancelSelection,refresh]);
 
   const search=useCallback(q=>refresh(q),[refresh]);
   const setSearchQuery=search;
   const switchSession=useCallback(id=>{
     const o=owner.current;
     if(!current(o)||!o.known.has(id)) return false;
+    cancelSelection(o);
     publish(o,{activeSessionId:id});
     return true;
-  },[current,publish]);
+  },[cancelSelection,current,publish]);
+  // Deep results can pre-date the capped inventory. Resolve the exact current
+  // canonical record before selection, even when it was previously known.
+  const selectDeepSession=useCallback(async(id,scope,signal)=>{
+    const o=owner.current;
+    if(!current(o)||o.scope!==scope||signal?.aborted||!validId(id))return null;
+    cancelSelection(o);
+    const req={ctrl:new AbortController(),finish:null};
+    const cancelled=new Promise(resolve=>{req.finish=resolve;});
+    o.selection=req;
+    const live=()=>current(o)&&o.selection===req&&!signal?.aborted&&!req.ctrl.signal.aborted;
+    const retire=()=>{if(o.selection===req)cancelSelection(o);};
+    signal?.addEventListener("abort",retire,{once:true});
+    let timedOut=false;
+    const timer=setTimeout(()=>{if(live()){timedOut=true;retire();}},READ_TIMEOUT);
+    try{
+      const raw=await Promise.race([sessionApi.get(id,o.scope,req.ctrl.signal),cancelled]);
+      if(!live())return timedOut&&current(o)&&!signal?.aborted?false:null;
+      const row=sessionRow(raw);
+      if(!row||row.session_id!==id||raw.app_type!=="chat")return false;
+      o.known.set(id,row);
+      if(o.known.size>400){
+        const keep=new Map(stateRef.current.sessions.map(r=>[r.session_id,r]));
+        keep.set(id,row);o.known=keep;
+      }
+      // A full-list response started before this exact receipt cannot decide
+      // the newly selected record is absent. Restart that read after selection.
+      const restart=!!o.read&&!stateRef.current.searchQuery.trim();
+      if(restart)cancelRead(o);
+      publish(o,{activeSessionId:id});
+      if(restart)void refresh("");
+      return true;
+    }catch{return live()||(timedOut&&current(o)&&!signal?.aborted)?false:null;}
+    finally{
+      clearTimeout(timer);
+      signal?.removeEventListener("abort",retire);
+      if(o.selection===req)o.selection=null;
+    }
+  },[cancelRead,cancelSelection,current,publish,refresh]);
+  const isCurrentSelection=useCallback((id,scope)=>{
+    const o=owner.current;
+    return current(o)&&o.scope===scope&&stateRef.current.activeSessionId===id;
+  },[current]);
   // All existing mutations capture the same owner and signal. A retired
   // completion must never update the next workspace's list or selection.
   const own=useCallback(id=>{
@@ -145,12 +199,14 @@ export function useChatSessions() {
   },[cancelRead,current,publish]);
   const createSession=useCallback(async(opts={})=>{
     const o=own();
+    cancelSelection(o);
     return acceptNew(o,await sessionApi.create(opts,o.scope,o.ctrl.signal));
-  },[acceptNew,own]);
+  },[acceptNew,cancelSelection,own]);
   const duplicateSession=useCallback(async id=>{
     const o=own(id);
+    cancelSelection(o);
     return acceptNew(o,await sessionApi.duplicate(id,o.scope,o.ctrl.signal));
-  },[acceptNew,own]);
+  },[acceptNew,cancelSelection,own]);
   const renameSession=useCallback(async(id,title)=>{
     const o=own(id);
     try { await sessionApi.update(id,{title},o.scope,o.ctrl.signal); }
@@ -158,6 +214,7 @@ export function useChatSessions() {
   },[current,own,refresh]);
   const deleteSession=useCallback(async id=>{
     const o=own(id);
+    cancelSelection(o);
     const result=await sessionApi.delete(id,o.scope,o.ctrl.signal);
     if(!current(o)) throw retired();
     if(result?.ok!==true) throw new Error("Chat deletion not verified");
@@ -165,7 +222,7 @@ export function useChatSessions() {
     if(stateRef.current.activeSessionId===id) publish(o,{activeSessionId:null});
     await refresh();
     return true;
-  },[current,own,publish,refresh]);
+  },[cancelSelection,current,own,publish,refresh]);
   const togglePin=useCallback(async id=>{
     const o=own(id), pinned=!o.known.get(id).pinned;
     try { await sessionApi.update(id,{pinned},o.scope,o.ctrl.signal); }
@@ -192,6 +249,6 @@ export function useChatSessions() {
 
   // Render-time masking also covers an account token changed without a UI event.
   const visible=current(owner.current)?view:blank(owner.current?.scope===null?"signed-out":getAuthToken()?"loading":"signed-out");
-  return {...visible,loading:visible.status==="loading",setSearchQuery,refresh,createSession,switchSession,
+  return {...visible,loading:visible.status==="loading",setSearchQuery,refresh,createSession,switchSession,selectDeepSession,isCurrentSelection,
     renameSession,deleteSession,togglePin,duplicateSession,autoTitle,touchSession,search};
 }

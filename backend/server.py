@@ -2191,83 +2191,127 @@ class ConversationSearchReq(BaseModel):
     query: str = Field(..., min_length=1, max_length=500)
     limit: int = Field(default=8, ge=1, le=20)
 
-@api.post("/ai/search/conversations")
-async def search_conversations(req: ConversationSearchReq, user=Depends(get_current_user)):
-    """Semantic search across all chat sessions and messages."""
-    uid = user["id"]
-    q = req.query.strip()
-    limit = req.limit
 
-    # Step 1: keyword regex search across messages
+def _canonical_chat_id(value):
+    return isinstance(value, str) and 0 < len(value) <= 256 and re.fullmatch(r"[a-zA-Z0-9_.:-]+", value) is not None
+
+
+def _chat_session_scope(uid):
+    # Match the chat inventory's existing legacy-app policy.
+    return {"user_id": uid, "$or": [{"app_type": "chat"}, {"app_type": {"$exists": False}}]}
+
+
+_CHAT_SEARCH_FIELDS = {"_id": 0, "session_id": 1, "title": 1, "updated_at": 1, "pinned": 1}
+
+
+def _chat_search_summary(row):
+    sid, title, ts = row.get("session_id"), row.get("title"), row.get("updated_at")
+    if not _canonical_chat_id(sid) or not isinstance(title, str) or len(title.encode("utf-16-le", errors="surrogatepass")) // 2 > 2000:
+        return None
+    if not isinstance(ts, str) or len(ts) > 64:
+        return None
+    try:
+        datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    pinned = row.get("pinned", False)
+    if not isinstance(pinned, bool):
+        return None
+    return {"session_id": sid, "title": title, "updated_at": ts, "pinned": pinned, "app_type": "chat"}
+
+
+@api.get("/ai/sessions/{session_id}")
+async def get_chat_session(session_id: str, response: FastAPIResponse, user=Depends(get_current_user)):
+    """Read a current canonical chat record without requiring it to be in the recent inventory."""
+    response.headers["Cache-Control"] = "no-store"
+    if not _canonical_chat_id(session_id):
+        raise HTTPException(404, "Chat not found")
+    rows = await db.chat_sessions.find(
+        {**_chat_session_scope(user["id"]), "session_id": session_id}, _CHAT_SEARCH_FIELDS,
+    ).limit(2).to_list(2)
+    if len(rows) != 1:
+        raise HTTPException(404, "Chat not found")
+    summary = _chat_search_summary(rows[0])
+    if summary is None or summary["session_id"] != session_id:
+        raise HTTPException(404, "Chat not found")
+    return summary
+
+
+@api.post("/ai/search/conversations")
+async def search_conversations(req: ConversationSearchReq, response: FastAPIResponse, user=Depends(get_current_user)):
+    """Bounded chat-only title/message search, with existing optional semantic reranking."""
+    response.headers["Cache-Control"] = "no-store"
+    uid, q, limit = user["id"], req.query.strip(), req.limit
+    if not q:
+        raise HTTPException(422, "Search query cannot be blank")
     pattern = re.compile(re.escape(q), re.IGNORECASE)
+    scope = _chat_session_scope(uid)
+
     raw_messages = await db.chat_messages.find(
         {"user_id": uid, "content": {"$regex": pattern}},
-        {"_id": 0, "session_id": 1, "content": 1, "role": 1, "created_at": 1},
-    ).sort("created_at", -1).limit(60).to_list(60)
-
-    # Step 2: also search session titles
+        {"_id": 0, "session_id": 1, "content": 1, "role": 1},
+    ).sort("created_at", -1).limit(61).to_list(61)
     title_sessions = await db.chat_sessions.find(
-        {"user_id": uid, "title": {"$regex": pattern}},
-        {"_id": 0, "id": 1, "title": 1, "updated_at": 1},
-    ).limit(20).to_list(20)
+        {**scope, "title": {"$regex": pattern}}, {"_id": 0, "session_id": 1},
+    ).sort("updated_at", -1).limit(21).to_list(21)
+    limited = len(raw_messages) > 60 or len(title_sessions) > 20
+    raw_messages, title_sessions = raw_messages[:60], title_sessions[:20]
+    all_ids = {row["session_id"] for row in raw_messages + title_sessions if _canonical_chat_id(row.get("session_id"))}
+    if not all_ids:
+        return {"results": [], "query": q, "limited": limited}
 
-    # Step 3: gather all relevant session_ids
-    session_ids_from_msgs = list({m["session_id"] for m in raw_messages})
-    session_ids_from_titles = [s["id"] for s in title_sessions]
-    all_session_ids = list({*session_ids_from_msgs, *session_ids_from_titles})
+    # Resolve current metadata by canonical session_id, never by document id.
+    # A missing, ambiguous, malformed or non-chat record is not a selectable hit.
+    sessions = await db.chat_sessions.find(
+        {**scope, "session_id": {"$in": list(all_ids)}}, _CHAT_SEARCH_FIELDS,
+    ).limit(161).to_list(161)
+    if len(sessions) > 160:
+        return {"results": [], "query": q, "limited": True}
+    session_map, ambiguous = {}, set()
+    for row in sessions:
+        sid = row.get("session_id")
+        if not _canonical_chat_id(sid) or sid not in all_ids:
+            continue
+        if sid in session_map:
+            ambiguous.add(sid)
+        session_map[sid] = _chat_search_summary(row)
+    for sid in ambiguous:
+        session_map.pop(sid, None)
 
-    if not all_session_ids:
-        return {"results": [], "query": q}
+    results, seen = [], set()
 
-    # Step 4: enrich with session metadata
-    sessions_list = await db.chat_sessions.find(
-        {"user_id": uid, "id": {"$in": all_session_ids}},
-        {"_id": 0, "id": 1, "title": 1, "updated_at": 1, "created_at": 1},
-    ).to_list(len(all_session_ids))
-    session_map = {s["id"]: s for s in sessions_list}
+    def append(sid, excerpt, match_type, role=None):
+        sess = session_map.get(sid)
+        if not sess or sid in seen:
+            return
+        seen.add(sid)
+        results.append({
+            "session_id": sid, "session_title": sess["title"],
+            "updated_at": sess["updated_at"], "app_type": "chat",
+            "excerpt": excerpt, "match_type": match_type, "role": role,
+        })
 
-    # Step 5: build result set with excerpts
-    results = []
-    seen_sessions = set()
-
-    # Messages first (most semantically rich)
     for msg in raw_messages:
-        sid = msg["session_id"]
-        if sid in seen_sessions:
+        sid, content = msg.get("session_id"), msg.get("content")
+        if not _canonical_chat_id(sid) or sid not in session_map or not isinstance(content, str):
             continue
-        seen_sessions.add(sid)
-        sess = session_map.get(sid, {})
-        content = msg.get("content", "")
-        # Find the matching excerpt window
-        idx = content.lower().find(q.lower())
-        start = max(0, idx - 60)
-        end = min(len(content), idx + len(q) + 120)
+        match = pattern.search(content)
+        if not match:
+            continue
+        start, end = max(0, match.start() - 60), min(len(content), match.end() + 120)
         excerpt = ("…" if start > 0 else "") + content[start:end] + ("…" if end < len(content) else "")
-        results.append({
-            "session_id": sid,
-            "session_title": sess.get("title") or "Untitled",
-            "updated_at": sess.get("updated_at") or msg.get("created_at"),
-            "excerpt": excerpt,
-            "match_type": "message",
-            "role": msg.get("role", "user"),
-        })
+        role = msg.get("role")
+        append(sid, excerpt, "message", role if isinstance(role, str) and len(role) <= 20 else None)
 
-    # Title-matched sessions without message matches
-    for sess in title_sessions:
-        sid = sess["id"]
-        if sid in seen_sessions:
+    for row in title_sessions:
+        sid = row.get("session_id")
+        if not _canonical_chat_id(sid):
             continue
-        seen_sessions.add(sid)
-        results.append({
-            "session_id": sid,
-            "session_title": sess.get("title") or "Untitled",
-            "updated_at": sess.get("updated_at"),
-            "excerpt": f'Session title matches "{q}"',
-            "match_type": "title",
-            "role": None,
-        })
+        sess = session_map.get(sid)
+        if sess and pattern.search(sess["title"]):
+            append(sid, f'Session title matches "{q}"', "title")
 
-    # Step 6: Gemini semantic reranking (if we have enough results and Gemini is available)
+    # Existing provider path, with bounded unique indices from the actual candidates.
     if gemini_client and len(results) > limit:
         try:
             candidates = "\n".join(
@@ -2275,30 +2319,25 @@ async def search_conversations(req: ConversationSearchReq, user=Depends(get_curr
                 for i, r in enumerate(results[:30])
             )
             rerank_prompt = (
-                f"Given the user's search query: \"{q}\"\n\n"
+                f'Given the user\'s search query: "{q}"\n\n'
                 f"Rank these conversation excerpts by relevance (0-based indices, most relevant first).\n"
                 f"Return ONLY a JSON array of indices like [3,0,1,5,...] — nothing else.\n\n"
                 f"Candidates:\n{candidates}"
             )
             rerank_result = await extract_structured(
-                order=["gemini", "cerebras", "groq"],
-                prompt=rerank_prompt,
-                response_model=SearchRerankResult,
-                max_tokens=300,
+                order=["gemini", "cerebras", "groq"], prompt=rerank_prompt,
+                response_model=SearchRerankResult, max_tokens=300,
             )
             if rerank_result is not None:
-                indices = [i for i in rerank_result.indices if isinstance(i, int)]
-                reranked = [results[i] for i in indices if i < len(results)]
-                # Add any not in reranked list
-                seen = set(indices)
-                for i, r in enumerate(results):
-                    if i not in seen:
-                        reranked.append(r)
-                results = reranked
+                indices = list(dict.fromkeys(
+                    i for i in rerank_result.indices if type(i) is int and 0 <= i < min(len(results), 30)
+                ))
+                ranked = set(indices)
+                results = [results[i] for i in indices] + [r for i, r in enumerate(results) if i not in ranked]
         except Exception:
             pass  # fall back to original ordering
 
-    return {"results": results[:limit], "query": q}
+    return {"results": results[:limit], "query": q, "limited": limited or len(results) > limit}
 
 
 # ─── Priority 2: Project DNA ───────────────────────────────────────────────

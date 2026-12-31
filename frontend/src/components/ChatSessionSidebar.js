@@ -297,7 +297,9 @@ function SemanticResultRow({ result, onSelect }) {
     : null;
   return (
     <div
-      onClick={() => onSelect(result.session_id)}
+      role="button" tabIndex={0}
+      onClick={() => onSelect(result)}
+      onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();onSelect(result);}}}
       style={{
         padding: "9px 12px",
         borderRadius: 10,
@@ -358,6 +360,7 @@ export default function ChatSessionSidebar({
   onRetry,
   onNewChat,
   onSelect,
+  onDeepSelect,
   onRename,
   onPin,
   onDuplicate,
@@ -368,6 +371,8 @@ export default function ChatSessionSidebar({
   const [searchVal, setSearchVal] = useState("");
   const [semanticResults, setSemanticResults] = useState(null); // null = not searched
   const [semanticLoading, setSemanticLoading] = useState(false);
+  const [semanticLimited,setSemanticLimited] = useState(false);
+  const [semanticSelecting,setSemanticSelecting] = useState(false);
   const searchTimeout  = useRef(null);
   const semanticTimeout = useRef(null);
   const semanticRequest = useRef(null);
@@ -380,7 +385,7 @@ export default function ChatSessionSidebar({
   },[]);
 
   useEffect(()=>{
-    function reset(){retireSearch();setSearchVal("");setSemanticResults(null);setSemanticLoading(false);setSemanticUnavailable(false);setTitlePending(false);}
+    function reset(){retireSearch();setSearchVal("");setSemanticResults(null);setSemanticLoading(false);setSemanticUnavailable(false);setTitlePending(false);setSemanticLimited(false);setSemanticSelecting(false);}
     const storage=e=>{if(e.key==="omniverse_token"||e.key===null)reset();};
     window.addEventListener("omniverse:auth-changed",reset);
     window.addEventListener("omniverse:auth-expired",reset);
@@ -392,7 +397,7 @@ export default function ChatSessionSidebar({
     const q=value.slice(0,500), scope=getAuthToken();
     retireSearch();
     setSearchVal(q);setSemanticResults(null);setSemanticUnavailable(false);
-    setSemanticLoading(false);setTitlePending(false);
+    setSemanticLoading(false);setTitlePending(false);setSemanticLimited(false);setSemanticSelecting(false);
     if(!scope)return;
     const req={scope,ctrl:new AbortController(),deadline:null};
     semanticRequest.current=req;
@@ -411,12 +416,29 @@ export default function ChatSessionSidebar({
         const data=await conversationSearchApi.search(q.trim(),10,scope,req.ctrl.signal);
         if(!live())return;
         const rows=data?.results;
-        const valid=Array.isArray(rows)&&rows.length<=10&&data.query===q.trim()&&rows.every(r=>r&&typeof r.session_id==="string"&&r.session_id.length>0&&r.session_id.length<=256&&typeof r.session_title==="string"&&r.session_title.length<=2000&&typeof r.excerpt==="string"&&r.excerpt.length<=1000&&["message","title"].includes(r.match_type)&&(r.updated_at==null||typeof r.updated_at==="string"))&&new Set(rows.map(r=>r.session_id)).size===rows.length;
-        if(valid)setSemanticResults(rows);else setSemanticUnavailable(true);
+        const valid=Array.isArray(rows)&&rows.length<=10&&data.query===q.trim()&&typeof data.limited==="boolean"&&rows.every(r=>r&&r.app_type==="chat"&&typeof r.session_id==="string"&&r.session_id.length>0&&r.session_id.length<=256&&/^[a-zA-Z0-9_.:-]+$/.test(r.session_id)&&typeof r.session_title==="string"&&r.session_title.length<=2000&&typeof r.excerpt==="string"&&Array.from(r.excerpt).length<=1000&&["message","title"].includes(r.match_type)&&typeof r.updated_at==="string"&&r.updated_at.length<=64&&Number.isFinite(Date.parse(r.updated_at)))&&new Set(rows.map(r=>r.session_id)).size===rows.length;
+        if(valid){req.resultRows=rows;setSemanticResults(rows);setSemanticLimited(data.limited);}else setSemanticUnavailable(true);
       }catch{if(live())setSemanticUnavailable(true);}
       finally{clearTimeout(req.deadline);if(live())setSemanticLoading(false);}
     },600);
   },[onSearch,retireSearch]);
+
+  const selectDeepResult = useCallback(async(result)=>{
+    const req=semanticRequest.current;
+    if(!req||req.ctrl.signal.aborted||getAuthToken()!==req.scope||!req.resultRows?.includes(result))return;
+    const sid=result.session_id;
+    const selection={};
+    req.selection=selection;
+    const live=()=>semanticRequest.current===req&&req.selection===selection&&!req.ctrl.signal.aborted&&getAuthToken()===req.scope;
+    setSemanticSelecting(true);
+    try{
+      const selected=await onDeepSelect?.(sid,req.scope,req.ctrl.signal);
+      if(!live())return;
+      if(selected===true)handleSearch("");
+      else if(selected!==null)toast.error("This conversation could not be verified");
+    }catch{if(live())toast.error("This conversation could not be verified");}
+    finally{if(live())setSemanticSelecting(false);}
+  },[handleSearch,onDeepSelect]);
 
   const handleDelete = useCallback(async (sessionId) => {
     try { await onDelete(sessionId); toast.success("Conversation deleted", { duration: 2000 }); }
@@ -560,7 +582,7 @@ export default function ChatSessionSidebar({
             }}>
               <i className="fa-solid fa-magnifying-glass-waveform" style={{ fontSize: 8 }} />
               Deep Search
-              {semanticLoading && (
+              {(semanticLoading||semanticSelecting) && (
                 <i className="fa-solid fa-spinner fa-spin" style={{ fontSize: 8, marginLeft: 2 }} />
               )}
             </div>
@@ -571,18 +593,20 @@ export default function ChatSessionSidebar({
                   color: "rgba(255,255,255,0.2)",
                   fontFamily: "'Outfit', sans-serif",
                 }}>
-                  No matches in message history
+                  {semanticLimited ? "No verified matches within search limit" : "No verified matches in chat history"}
                 </div>
               ) : (
                 semanticResults?.map((r) => (
                   <SemanticResultRow
                     key={`sem-${r.session_id}`}
                     result={r}
-                    onSelect={(sid) => { if(onSelect(sid)===false) toast.error("This conversation could not be verified in the current inventory"); else handleSearch(""); }}
+                    onSelect={selectDeepResult}
                   />
                 ))
               )
             )}
+            {semanticLimited&&!semanticUnavailable&&<div role="status" style={{padding:"4px 12px",fontSize:10,color:"rgba(255,255,255,0.45)"}}>Search results limited</div>}
+            {semanticSelecting&&<div role="status" style={{padding:"4px 12px",fontSize:10,color:"rgba(255,255,255,0.45)"}}>Verifying conversation…</div>}
             <div style={{ height: 1, background: "rgba(255,255,255,0.05)", margin: "6px 4px" }} />
           </div>
         )}

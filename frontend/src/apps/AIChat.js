@@ -743,6 +743,8 @@ export default function AIChat({windowId}={}) {
     refresh: refreshSessions,
     createSession,
     switchSession,
+    selectDeepSession,
+    isCurrentSelection,
     renameSession,
     deleteSession,
     togglePin,
@@ -1485,13 +1487,26 @@ export default function AIChat({windowId}={}) {
   }, [createSession,windowId]);
 
   const handleSwitchSession = useCallback((sid) => {
-    if (sid === sessionIdRef.current) return true;
     if (!switchSession(sid)) return false;
+    if (sid === sessionIdRef.current) return true;
     if(windowId)clearPaletteDraft(windowId);
     abortRef.current?.abort();
     msgCountRef.current = 0;
     return true;
   }, [switchSession,windowId]);
+
+  const handleDeepSelect = useCallback(async(sid,scope,signal)=>{
+    const previous=sessionIdRef.current;
+    const selected=await selectDeepSession(sid,scope,signal);
+    if(selected!==true)return selected;
+    if(signal?.aborted||getAuthToken()!==scope||!isCurrentSelection(sid,scope))return null;
+    if(sid!==previous){
+      if(windowId)clearPaletteDraft(windowId);
+      abortRef.current?.abort();
+      msgCountRef.current=0;
+    }
+    return true;
+  },[selectDeepSession,isCurrentSelection,windowId]);
 
   return (
     <div className="flex h-full w-full text-white overflow-hidden" data-testid="ai-chat-app">
@@ -1511,6 +1526,7 @@ export default function AIChat({windowId}={}) {
               onRetry={refreshSessions}
               onNewChat={() => { handleNewChat(); setShowMobileHistory(false); }}
               onSelect={(sid) => { const selected=handleSwitchSession(sid); if(selected) setShowMobileHistory(false); return selected; }}
+              onDeepSelect={async(sid,scope,signal)=>{const selected=await handleDeepSelect(sid,scope,signal);if(selected===true&&!signal?.aborted&&getAuthToken()===scope&&isCurrentSelection(sid,scope)){searchSessions("");setShowMobileHistory(false);}return selected;}}
               onRename={renameSession}
               onPin={togglePin}
               onDuplicate={duplicateSession}
@@ -1532,6 +1548,7 @@ export default function AIChat({windowId}={}) {
               onRetry={refreshSessions}
             onNewChat={handleNewChat}
             onSelect={handleSwitchSession}
+            onDeepSelect={handleDeepSelect}
             onRename={renameSession}
             onPin={togglePin}
             onDuplicate={duplicateSession}

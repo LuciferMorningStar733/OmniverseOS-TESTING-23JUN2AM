@@ -6,6 +6,8 @@ const scoped = (scope, signal) => ({ expectedAuthScope: scope, signal });
 export const sessionApi = {
   list: (search = "", scope, signal) =>
     api.get("/ai/sessions", { ...scoped(scope, signal), params: search ? { search } : {} }).then(r => r.data),
+  get: (id, scope, signal) =>
+    api.get(path(id), scoped(scope, signal)).then(r => r.data),
   create: (data = {}, scope, signal) =>
     api.post("/ai/sessions", { title: "New Chat", ...data }, scoped(scope, signal)).then(r => r.data),
   update: (id, patch, scope, signal) =>
