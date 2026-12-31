@@ -201,6 +201,7 @@ export default function ToolHistorySidebar({
   onDelete,
   accentColor = "#7B2FFF",
   loading = false,
+  historyError = "",
   label = "History",
 }) {
   return (
@@ -248,7 +249,15 @@ export default function ToolHistorySidebar({
           </div>
         )}
 
-        {!loading && sessions.length === 0 && (
+        {!loading && historyError && (
+          <div role="alert" style={{
+            padding: "16px 12px", textAlign: "center",
+            fontSize: 11, color: "#e7b879",
+            fontFamily: "'JetBrains Mono', monospace", lineHeight: 1.7,
+          }}>{historyError}</div>
+        )}
+
+        {!loading && !historyError && sessions.length === 0 && (
           <div style={{
             padding: "20px 12px", textAlign: "center",
             fontSize: 11, color: "rgba(255,255,255,0.18)",

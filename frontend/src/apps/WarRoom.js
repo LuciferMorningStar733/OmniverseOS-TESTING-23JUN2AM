@@ -293,6 +293,7 @@ export default function WarRoom() {
           onDelete={deleteSession}
           accentColor="#F59E0B"
           loading={sessionsLoading}
+          historyError={historyError}
           label="War Room Runs"
         />
       )}
@@ -428,7 +429,6 @@ export default function WarRoom() {
           </div>
         )}
 
-        {sidebarOpen && historyError && <div style={{fontSize:12,color:"#F59E0B"}}>{historyError}</div>}
         {notice && <div role="status" style={{fontSize:12,color:"#e7b879"}}>{notice}</div>}
         {saveStatus && <div style={{fontSize:11,color:"#9ca3af"}}>{saveStatus}</div>}
         {verified && agents.length>0 && <div data-testid="warroom-response-count" style={{fontFamily:"monospace",fontSize:11,color:"#F59E0B"}}>{`${perspectives.length}/5 role responses · ${5-perspectives.length} unavailable`}</div>}

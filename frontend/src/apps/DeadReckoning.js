@@ -427,6 +427,7 @@ export default function DeadReckoning() {
           onDelete={deleteSession}
           accentColor={ACCENT}
           loading={sessionsLoading}
+          historyError={historyError}
           label="Dead Reckoning Runs"
         />
       )}
@@ -566,7 +567,6 @@ export default function DeadReckoning() {
           </div>
         )}
 
-        {sidebarOpen&&historyError&&<p style={{color:"#e7b879",fontSize:12}}>{historyError}</p>}
         {notice&&<div role="status" style={{fontSize:12,color:"#e7b879"}}>{notice}</div>}
         {saveStatus&&<div style={{fontSize:11,color:"#9ca3af"}}>{saveStatus}</div>}
         {sections.length>0&&<div data-testid="trajectory-count" style={{fontSize:11,color:ACCENT,fontFamily:"monospace"}}>{usable.length}/8 sections returned · {8-usable.length} unavailable</div>}

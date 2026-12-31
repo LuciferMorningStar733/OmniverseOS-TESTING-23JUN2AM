@@ -248,6 +248,7 @@ export default function Adversary() {
           onDelete={deleteSession}
           accentColor="#FF003C"
           loading={sessionsLoading}
+          historyError={historyError}
           label="Adversary Runs"
         />
       )}
@@ -352,7 +353,6 @@ export default function Adversary() {
           </div>
         )}
 
-        {sidebarOpen && historyError && <div style={{fontSize:12,color:"#e7b879"}}>{historyError}</div>}
         {notice && <div role="status" style={{fontSize:12,color:"#e7b879"}}>{notice}</div>}
         {saveStatus && <div style={{fontSize:11,color:"#9ca3af"}}>{saveStatus}</div>}
         {/* ── Running / done — two panels ───────────────────────────────────── */}
