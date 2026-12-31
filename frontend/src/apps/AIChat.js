@@ -16,6 +16,7 @@ import { detectAmbiguity } from "../lib/ambiguityDetector";
 import CortexClarificationModal from "../components/CortexClarificationModal";
 import { playAIProcess, playAIReady } from "../lib/soundEngine";
 import { useChatSessions } from "../hooks/useChatSessions";
+import { useChatHistory } from "../hooks/useChatHistory";
 import ChatSessionSidebar from "../components/ChatSessionSidebar";
 import ContextChips from "./AIChat/components/ContextChips";
 import PaletteDraftReview from "./AIChat/components/PaletteDraftReview";
@@ -693,7 +694,6 @@ function ActiveProviderBadge({ provider, prevProvider }) {
 
 /* ── Main component ──────────────────────────────────────────────────────────── */
 export default function AIChat({windowId}={}) {
-  const [messages, setMessages]             = useState([]);
   const [input, setInput]                   = useState("");
   const [streaming, setStreaming]           = useState(false);
   const [streamStatus, setStreamStatus]     = useState(null);
@@ -738,6 +738,8 @@ export default function AIChat({windowId}={}) {
   const {
     sessions,
     activeSessionId,
+    selectionVersion,
+    getHistorySelection,
     loading: sessionsLoading,
     status: sessionInventoryStatus,
     refresh: refreshSessions,
@@ -754,7 +756,9 @@ export default function AIChat({windowId}={}) {
     search: searchSessions,
   } = useChatSessions();
 
-  // Current session ID (fall back to legacy "main" if backend unavailable)
+  const {messages,setMessages,historyStatus,retryHistory}=useChatHistory({activeSessionId,selectionVersion,inventoryStatus:sessionInventoryStatus,getHistorySelection});
+
+  // Legacy send-path fallback remains separate from verified history reads.
   const sessionId = activeSessionId || FALLBACK_SESSION_ID;
   const sessionIdRef = useRef(sessionId);
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
@@ -879,23 +883,16 @@ export default function AIChat({windowId}={}) {
     else startMic();
   }, [isRecording, startMic, stopMic]);
 
-  // Load history when session changes
+  // Clear ancillary conversation state on a verified selection transition.
+  // The ownership hook loads/guards the transcript independently.
   useEffect(() => {
-    if (!sessionId) return;
-    setMessages([]);
     setRelevantMemories([]);
     setStreamStatus(null);
     contextFloorRef.current = 0;
     setContextFloor(0);
     msgCountRef.current = 0;
     abortRef.current?.abort();
-    // Defensive: `m` must be an array before it reaches `messages` state — a
-    // non-array 200 response (proxy error page, auth-expired body, etc.)
-    // would otherwise crash every `.slice`/`.filter`/`.map` call on
-    // `messages` downstream (e.g. the context-memory bar, Debate Mode).
-    aiApi.history(sessionId).then((m) => mountedRef.current && setMessages(Array.isArray(m) ? m : [])).catch(() => {});
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId]);
+  }, [activeSessionId,selectionVersion]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1472,17 +1469,11 @@ export default function AIChat({windowId}={}) {
   // ── Session handlers ──────────────────────────────────────────────────────
   const handleNewChat = useCallback(async () => {
     if(windowId)clearPaletteDraft(windowId);
-    abortRef.current?.abort();
-    setMessages([]);
-    setRelevantMemories([]);
-    setStreamStatus(null);
-    contextFloorRef.current = 0;
-    setContextFloor(0);
-    msgCountRef.current = 0;
+    // Keep the current transcript until a new session is actually selected.
     try {
       await createSession({ title: "New Chat" });
     } catch {
-      // createSession already handles errors
+      toast.error("New conversation could not be created.");
     }
   }, [createSession,windowId]);
 
@@ -1784,9 +1775,18 @@ export default function AIChat({windowId}={}) {
       <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto pb-4 w-full pr-2 overscroll-contain scroll-smooth">
         {/* Inner flex column: spacer grows to push messages to bottom when there are few */}
         <div style={{ minHeight: "100%", display: "flex", flexDirection: "column", padding: showScrollBottom ? "8px 14px 52px" : "8px 14px 4px", gap: 24 }}>
+        {historyStatus!=="ready"&&(
+          <div role="status" data-testid="chat-history-status" style={{padding:"10px 12px",fontSize:11,color:"rgba(255,255,255,0.55)",fontFamily:"'JetBrains Mono', monospace"}}>
+            {historyStatus==="loading"?"Loading conversation history…":
+             historyStatus==="limited"?"Showing the first 500 saved messages; additional history may exist.":
+             historyStatus==="local"?"Saved history was not loaded; showing local conversation messages.":
+             historyStatus==="signed-out"?"Sign in to load conversation history.":"Conversation history unavailable."}
+            {historyStatus==="unavailable"&&activeSessionId&&<button onClick={retryHistory} style={{marginLeft:8,color:"#00F0FF"}}>Retry history</button>}
+          </div>
+        )}
         {messages.length > 0 && <div style={{ flex: 1 }} />}
 
-        {messages.length === 0 && !streaming && chatMode !== "debate" && (
+        {historyStatus==="ready" && messages.length === 0 && !streaming && chatMode !== "debate" && (
           <div className="flex flex-col items-center justify-center h-full text-center px-6" style={{ minHeight: 200, paddingTop: 24, paddingBottom: 32 }}>
             {/* Animated Cortex orb hero */}
             <div style={{ position: "relative", marginBottom: 28 }}>

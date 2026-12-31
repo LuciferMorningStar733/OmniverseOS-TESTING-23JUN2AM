@@ -23,17 +23,19 @@ function validateList(raw) {
   return rows;
 }
 const sortRows = rows => [...rows].sort((a,b)=>(Number(b.pinned)-Number(a.pinned)) || Date.parse(b.updated_at)-Date.parse(a.updated_at));
-const blank = status => ({sessions:[],activeSessionId:null,searchQuery:"",status});
+const blank = (status,selectionVersion=0) => ({sessions:[],activeSessionId:null,searchQuery:"",status,selectionVersion});
 const retired = () => new Error("Chat session changed");
 
 export function useChatSessions() {
   const owner = useRef(null);
+  const selectionVersion = useRef(0);
   const stateRef = useRef(blank("loading"));
   const [view,setView] = useState(stateRef.current);
   const current = useCallback(o=>!!o && owner.current===o && !!o.scope && o.scope===getAuthToken(),[]);
   const publish = useCallback((o,change)=>{
     if (!current(o)) return false;
-    stateRef.current = {...stateRef.current,...change};
+    const changed=Object.prototype.hasOwnProperty.call(change,"activeSessionId")&&change.activeSessionId!==stateRef.current.activeSessionId;
+    stateRef.current = {...stateRef.current,...change,selectionVersion:changed?++selectionVersion.current:stateRef.current.selectionVersion};
     setView(stateRef.current);
     return true;
   },[current]);
@@ -111,7 +113,7 @@ export function useChatSessions() {
       const scope=expired?null:getAuthToken();
       const o={scope,read:null,selection:null,ctrl:new AbortController(),known:new Map()};
       owner.current=o;
-      stateRef.current=blank(scope?"loading":"signed-out");
+      stateRef.current=blank(scope?"loading":"signed-out",++selectionVersion.current);
       setView(stateRef.current);
       if (scope) refresh("");
     }
@@ -181,6 +183,11 @@ export function useChatSessions() {
     const o=owner.current;
     return current(o)&&o.scope===scope&&stateRef.current.activeSessionId===id;
   },[current]);
+  const getHistorySelection=useCallback(()=>{
+    const o=owner.current;
+    if(!current(o))return null;
+    return {scope:o.scope,id:stateRef.current.activeSessionId,version:stateRef.current.selectionVersion};
+  },[current]);
   // All existing mutations capture the same owner and signal. A retired
   // completion must never update the next workspace's list or selection.
   const own=useCallback(id=>{
@@ -248,7 +255,7 @@ export function useChatSessions() {
   },[current,publish]);
 
   // Render-time masking also covers an account token changed without a UI event.
-  const visible=current(owner.current)?view:blank(owner.current?.scope===null?"signed-out":getAuthToken()?"loading":"signed-out");
-  return {...visible,loading:visible.status==="loading",setSearchQuery,refresh,createSession,switchSession,selectDeepSession,isCurrentSelection,
+  const visible=current(owner.current)?view:blank(owner.current?.scope===null?"signed-out":getAuthToken()?"loading":"signed-out",selectionVersion.current);
+  return {...visible,loading:visible.status==="loading",setSearchQuery,refresh,createSession,switchSession,selectDeepSession,isCurrentSelection,getHistorySelection,
     renameSession,deleteSession,togglePin,duplicateSession,autoTitle,touchSession,search};
 }

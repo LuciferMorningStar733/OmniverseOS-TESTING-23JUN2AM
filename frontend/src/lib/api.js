@@ -435,7 +435,7 @@ async function _singleStreamAttempt(data, onDelta, onFirstToken, outerSignal, on
 
 export const aiApi = {
   chat: (data) => api.post("/ai/chat", data).then((r) => r.data),
-  history: (sid) => api.get(`/ai/chat/history/${sid}`).then((r) => r.data),
+  history: (sid,scope,signal) => api.get(`/ai/chat/history/${encodeURIComponent(sid)}`, {expectedAuthScope:scope,signal}).then((r) => r.data),
   image: (prompt) => api.post("/ai/image", { prompt }).then((r) => r.data),
   imageHistory: () => api.get("/ai/image/history").then((r) => r.data),
   providerStatus: () => api.get("/ai/providers/status").then((r) => r.data),
