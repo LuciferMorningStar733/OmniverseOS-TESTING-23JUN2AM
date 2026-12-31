@@ -8,6 +8,7 @@ import { watchAudioCompletion } from "./audioCompletion";
 
 const KOKORO_FETCH_TIMEOUT_MS = 30_000; // 30s — generous for first cold-start
 const PREF_KEY = "cortex_kokoro_voice_id";
+const PREF_EVENT = "omniverse:kokoro-voice-changed";
 
 // ── Voice catalogue ───────────────────────────────────────────────────────
 export const KOKORO_VOICES = [
@@ -39,7 +40,17 @@ export function getKokoroVoiceId() {
 
 export function saveKokoroVoiceId(id) {
   if(!KOKORO_VOICES.some(v=>v.id===id))return false;
-  try { localStorage.setItem(PREF_KEY,id);return localStorage.getItem(PREF_KEY)===id; } catch {return false;}
+  try {
+    localStorage.setItem(PREF_KEY,id);
+    if(localStorage.getItem(PREF_KEY)!==id)return false;
+    window.dispatchEvent(new Event(PREF_EVENT));return true;
+  } catch {return false;}
+}
+
+export function subscribeKokoroVoice(listener){
+  const sync=e=>{if(e.type===PREF_EVENT||(e.type==="storage"&&(e.key===PREF_KEY||e.key===null)))listener(getKokoroVoiceId());};
+  window.addEventListener(PREF_EVENT,sync);window.addEventListener("storage",sync);
+  return()=>{window.removeEventListener(PREF_EVENT,sync);window.removeEventListener("storage",sync);};
 }
 
 // ── Core speak function ───────────────────────────────────────────────────

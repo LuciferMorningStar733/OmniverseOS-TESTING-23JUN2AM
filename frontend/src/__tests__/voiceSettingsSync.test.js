@@ -4,7 +4,7 @@ import Settings from "../apps/Settings";
 import Voice from "../apps/Voice";
 import {api,aiApi,setAuthToken} from "../lib/api";
 import {VOICE_SETTINGS_KEY,DEFAULT_VOICE_SETTINGS,normalizeVoiceSettings,loadVoiceSettings,commitVoiceSettings,subscribeVoiceSettings,sharedSpeechPreferences,voiceRouteDescription} from "../lib/voiceSettings";
-import {getKokoroVoiceId,saveKokoroVoiceId} from "../lib/kokoroTTS";
+import {getKokoroVoiceId,saveKokoroVoiceId,subscribeKokoroVoice} from "../lib/kokoroTTS";
 import {streamSpeak} from "../lib/streamTTS";
 import {browserSpeak,loadVoices,getAvailableVoices,getBestVoice,getPreferredVoiceName,isBrowserTTSSupported} from "../lib/browserTTS";
 import {speakCortex} from "../lib/cortexTTSManager";
@@ -603,4 +603,40 @@ test("route switch during synchronous manager startup cancels returned obsolete 
  await act(async()=>render(<Voice/>));fireEvent.click(screen.getByRole("button",{name:"NEURAL ENGINE"}));
  fireEvent.click(screen.getByRole("button",{name:"Preview selected speech preference"}));act(()=>jest.advanceTimersByTime(250));expect(cancel).toHaveBeenCalledTimes(1);
  act(()=>opts.onError(Error("late fixture")));expect(screen.getByRole("button",{name:"Preview selected speech preference"})).toBeEnabled();
+});
+
+test("Kokoro voices share existing preference in actual Settings and Voice, grouped with accessible state",async()=>{
+ commitVoiceSettings({voiceEngine:"kokoro"});await act(async()=>render(<><Settings/><Voice/></>));
+ const settings=within(screen.getByTestId("settings-app")),voice=within(screen.getByTestId("voice-app"));
+ fireEvent.click(voice.getByRole("button",{name:"NEURAL ENGINE"}));
+ const sg=within(settings.getByRole("group",{name:"Kokoro Voice"})),vg=within(voice.getByRole("group",{name:"Kokoro Voice"}));
+ expect(sg.getAllByRole("button")).toHaveLength(14);expect(vg.getAllByRole("button")).toHaveLength(14);
+ expect(within(sg.getByRole("group",{name:"British voices"})).getAllByRole("button")).toHaveLength(4);
+ expect(vg.getByRole("button",{name:"Heart (American)"})).toHaveAttribute("aria-pressed","true");
+ fireEvent.click(sg.getByRole("button",{name:"George (British)"}));expect(getKokoroVoiceId()).toBe("bm_george");expect(vg.getByRole("button",{name:"George (British)"})).toHaveAttribute("aria-pressed","true");
+ fireEvent.click(vg.getByRole("button",{name:"Lewis (British)"}));expect(sg.getByRole("button",{name:"Lewis (British)"})).toHaveAttribute("aria-pressed","true");
+ expect(speakCortex).not.toHaveBeenCalled();expect(adapter).not.toHaveBeenCalled();expect(browserSpeak).not.toHaveBeenCalled();
+ fireEvent.click(settings.getByRole("button",{name:/Edge Neural/}));expect(voice.queryByRole("group",{name:"Kokoro Voice"})).not.toBeInTheDocument();
+ fireEvent.click(voice.getByRole("button",{name:/Kokoro 82M/}));expect(within(settings.getByRole("group",{name:"Kokoro Voice"})).getByRole("button",{name:"Lewis (British)"})).toHaveAttribute("aria-pressed","true");
+});
+test("Kokoro external preference changes synchronize; malformed value remains untouched until explicit choice",async()=>{
+ localStorage.setItem("cortex_kokoro_voice_id","unknown");commitVoiceSettings({voiceEngine:"kokoro"});render(<Settings/>);
+ expect(screen.getByRole("button",{name:"Heart (American)"})).toHaveAttribute("aria-pressed","true");expect(localStorage.getItem("cortex_kokoro_voice_id")).toBe("unknown");
+ localStorage.setItem("cortex_kokoro_voice_id","bf_emma");act(()=>window.dispatchEvent(new StorageEvent("storage",{key:"cortex_kokoro_voice_id"})));
+ expect(screen.getByRole("button",{name:"Emma (British)"})).toHaveAttribute("aria-pressed","true");
+ expect(speakCortex).not.toHaveBeenCalled();expect(adapter).not.toHaveBeenCalled();
+});
+test("Kokoro rejected/failed and silent writes emit no event; unsubscribe stops updates",()=>{
+ const listener=jest.fn(),stop=subscribeKokoroVoice(listener);
+ expect(saveKokoroVoiceId("invalid")).toBe(false);expect(listener).not.toHaveBeenCalled();
+ const noWrite=jest.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{});
+ try{expect(saveKokoroVoiceId("bm_george")).toBe(false);expect(listener).not.toHaveBeenCalled();}finally{noWrite.mockRestore();}
+ expect(saveKokoroVoiceId("bm_george")).toBe(true);expect(listener).toHaveBeenLastCalledWith("bm_george");
+ window.dispatchEvent(new StorageEvent("storage",{key:"unrelated"}));expect(listener).toHaveBeenCalledTimes(1);
+ stop();expect(saveKokoroVoiceId("bm_lewis")).toBe(true);expect(listener).toHaveBeenCalledTimes(1);
+});
+test("Kokoro UI does not claim a failed preference write",()=>{
+ commitVoiceSettings({voiceEngine:"kokoro"});render(<Settings/>);const set=jest.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw Error("disabled");});
+ try{fireEvent.click(screen.getByRole("button",{name:"George (British)"}));expect(screen.getByRole("alert")).toHaveTextContent("Kokoro voice could not be saved");expect(screen.getByRole("button",{name:"Heart (American)"})).toHaveAttribute("aria-pressed","true");}finally{set.mockRestore();}
+ expect(getKokoroVoiceId()).toBe("af_heart");expect(speakCortex).not.toHaveBeenCalled();
 });

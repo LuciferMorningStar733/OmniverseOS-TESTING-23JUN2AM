@@ -15,7 +15,7 @@ import {
   DEFAULT_STREAM_VOICE,
   saveStreamVoiceId,
 } from "../lib/streamTTS";
-import SpeechEngineControls from "../components/SpeechEngineControls";
+import SpeechEngineControls,{KokoroVoicePicker} from "../components/SpeechEngineControls";
 import {loadVoiceSettings,commitVoiceSettings,subscribeVoiceSettings,sharedSpeechPreferences,voiceRouteDescription} from "../lib/voiceSettings";
 import { speakCortex } from "../lib/cortexTTSManager";
 import { parseActions, executeActions, buildActionSummary } from "../lib/cortexActions";
@@ -2584,6 +2584,8 @@ function VoiceSession({scope}) {
                 onChange={(v) => updateSettings({ rate: v })}
               />
             </div>
+
+            {settings.voiceEngine === "kokoro" && <KokoroVoicePicker/>}
 
             {settings.voiceEngine === "browser" && (
               <div style={{ borderTop: "1px solid rgba(255,255,255,0.05)", paddingTop: 12, marginBottom: 4 }}>

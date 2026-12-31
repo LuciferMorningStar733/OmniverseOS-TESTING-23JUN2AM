@@ -17,9 +17,8 @@ import {
 } from "../lib/soundEngine";
 import { PERSONAS, getActivePersona, setActivePersona } from "../lib/cortexPersonas";
 import ReminderPanel from "../components/ReminderPanel";
-import SpeechEngineControls from "../components/SpeechEngineControls";
+import SpeechEngineControls,{KokoroVoicePicker} from "../components/SpeechEngineControls";
 import {loadVoiceSettings,commitVoiceSettings,subscribeVoiceSettings,VOICE_RATE_OPTIONS,VOICE_VOLUME_OPTIONS,voiceRouteDescription} from "../lib/voiceSettings";
-import { KOKORO_VOICES, getKokoroVoiceId, saveKokoroVoiceId } from "../lib/kokoroTTS";
 
 /* ── Toggle row ────────────────────────────────────────────────────────────── */
 function ToggleRow({ label, desc, value, onChange }) {
@@ -124,7 +123,6 @@ export default function Settings() {
   const [voicePrefs, setVoicePrefsState] = useState(loadVoiceSettings);
   useEffect(()=>subscribeVoiceSettings(setVoicePrefsState),[]);
   const [activePersonaId, setActivePersonaId] = useState(() => getActivePersona().id);
-  const [kokoroVoice, setKokoroVoiceState] = useState(() => getKokoroVoiceId());
 
 
   function handleVoicePrefChange(key, value) {
@@ -441,61 +439,7 @@ export default function Settings() {
           />
         </div>
 
-        {/* Kokoro voice picker — only shown when Kokoro is selected */}
-        {voicePrefs.voiceEngine === "kokoro" && (
-          <div className="mb-4">
-            <div className="text-xs text-slate-400 font-mono uppercase tracking-widest mb-2">Kokoro Voice</div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {/* Group by accent */}
-              {["American", "British"].map((accent) => {
-                const group = KOKORO_VOICES.filter((v) => v.accent === accent);
-                return (
-                  <div key={accent}>
-                    <div style={{
-                      fontSize: 9, fontFamily: "monospace", color: "rgba(255,255,255,0.25)",
-                      letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 4,
-                    }}>{accent}</div>
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
-                      {group.map((v) => {
-                        const active = kokoroVoice === v.id;
-                        return (
-                          <button
-                            key={v.id}
-                            onClick={() => { if(saveKokoroVoiceId(v.id))setKokoroVoiceState(v.id);else toast.error("Kokoro voice could not be saved."); }}
-                            title={v.note}
-                            style={{
-                              padding: "5px 10px",
-                              borderRadius: 7,
-                              fontSize: 11.5,
-                              fontFamily: "'JetBrains Mono', monospace",
-                              border: active
-                                ? "1px solid rgba(57,255,20,0.6)"
-                                : "1px solid rgba(255,255,255,0.09)",
-                              background: active
-                                ? "rgba(57,255,20,0.10)"
-                                : "rgba(255,255,255,0.04)",
-                              color: active ? "#39FF14" : "rgba(255,255,255,0.55)",
-                              cursor: "pointer",
-                              transition: "all 0.15s ease",
-                              display: "flex", alignItems: "center", gap: 5,
-                              WebkitTapHighlightColor: "transparent",
-                            }}
-                          >
-                            <span style={{ fontSize: 10, opacity: 0.6 }}>{v.gender === "F" ? "♀" : "♂"}</span>
-                            {v.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            <div style={{ fontSize: 10, fontFamily: "monospace", color: "rgba(255,255,255,0.25)", marginTop: 8 }}>
-              Playback requires a configured model on the server. Startup time and performance are not verified.
-            </div>
-          </div>
-        )}
+        {voicePrefs.voiceEngine === "kokoro" && <KokoroVoicePicker/>}
 
         {/* Volume */}
         <div>

@@ -1,3 +1,6 @@
+import React from "react";
+import {render,fireEvent,screen} from "@testing-library/react";
+import {KokoroVoicePicker} from "../components/SpeechEngineControls";
 import {speakCortex} from "../lib/cortexTTSManager";
 import {browserSpeak,cancelSpeech} from "../lib/browserTTS";
 import {kokoroSpeak} from "../lib/kokoroTTS";
@@ -351,4 +354,14 @@ test.each([[.75,"-25%"],[.9,"-10%"],[1,"+0%"],[1.15,"+15%"],[1.3,"+30%"]])("sele
 test.each([{rate:0},{rate:NaN},{rate:3},{voiceId:"invalid"}])("invalid explicit Edge selection fails without contacting provider: %o",async options=>{
   const onError=jest.fn();edgeSpeak("Fixture",{...options,onError});await tick();
   expect(onError).toHaveBeenCalledTimes(1);expect(global.fetch).not.toHaveBeenCalled();expect(jest.getTimerCount()).toBe(0);
+});
+
+test("Actual shared Kokoro choice remains silent until deliberate selected speech, then forwards exact voice",async()=>{
+ global.fetch.mockResolvedValue({ok:true,blob:()=>Promise.resolve({size:250})});
+ render(<KokoroVoicePicker/>);fireEvent.click(screen.getByRole("button",{name:"George (British)"}));
+ expect(global.fetch).not.toHaveBeenCalled();expect(global.Audio).not.toHaveBeenCalled();
+ const owner=speakCortex("Synthetic fixture",{voiceEngine:"kokoro",rate:1.15});
+ await tick();expect(global.fetch).toHaveBeenCalledTimes(1);expect(global.fetch.mock.calls[0][0]).toMatch(/\/ai\/tts-kokoro$/);
+ expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toMatchObject({text:"Synthetic fixture",voice:"bm_george",speed:1.15});
+ owner.cancel();expect(jest.getTimerCount()).toBe(0);
 });
