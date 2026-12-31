@@ -60,6 +60,6 @@ export function voiceRouteDescription(engine){
  if(engine==="browser")return "Only browser speech synthesis; your browser controls voice availability and whether voices use network services.";
  if(engine==="stream")return "Only StreamElements receives spoken text in its speech request; service availability and terms are unverified.";
  if(engine==="fish")return "Only Fish Audio via the backend. This may consume provider credits and requires explicit enablement in this voice session.";
- if(engine==="edge")return "Only Microsoft Edge Neural via the backend; this uses an online speech service. Availability and terms are unverified.";
+ if(engine==="edge")return "Only Microsoft Edge Neural via the backend; this uses an online speech service. Speed is sent to the provider; pitch stays at its default. Availability and terms are unverified.";
  return "Only the server-routed Kokoro model. Model installation and server availability are not verified.";
 }

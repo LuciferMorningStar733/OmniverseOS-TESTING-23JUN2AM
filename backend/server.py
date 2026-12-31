@@ -541,6 +541,14 @@ api.include_router(create_kokoro_speech_router(
 ))
 
 
+# Scope the explicitly selected online Edge route to the active API.
+from routers.edge_speech import create_edge_speech_router
+api.include_router(create_edge_speech_router(
+    get_current_user, rate_limit,
+    timeout_s=os.environ.get("EDGE_TTS_TIMEOUT", "12"),
+))
+
+
 # ---------- Routes: Auth ----------
 @api.get("/")
 async def root():

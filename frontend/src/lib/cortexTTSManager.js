@@ -230,7 +230,7 @@ export function speakCortex(rawText,{
     let handle;
     switch(voiceEngine){
       case "kokoro":handle=kokoroSpeak(text,{...common,speed:rate});break;
-      case "edge":handle=edgeSpeak(text,common);break;
+      case "edge":handle=edgeSpeak(text,{...common,rate});break;
       case "fish":
         if(!allowFish){fail("Fish Audio may consume credits. Enable it for this voice session or choose another engine.");break;}
         handle=fishSpeak(text,common);break;

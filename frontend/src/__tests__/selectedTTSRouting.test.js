@@ -25,6 +25,7 @@ test.each(["kokoro","edge","fish","stream","browser"])("%s only dispatches selec
  const opts=selected.mock.calls[0][1];
  expect(opts.volume).toBe(.7);
  if(engine==="kokoro")expect(opts.speed).toBe(1.15);
+ if(engine==="edge"){expect(opts.rate).toBe(1.15);expect(opts).not.toHaveProperty("pitch");}
  if(engine==="stream")expect(opts).toMatchObject({voiceId:"Amy",rate:1.15});
  if(engine==="browser")expect(opts).toMatchObject({voice:"Fixture voice",rate:1.15,pitch:1.2});
  expect(onProviderUsed).not.toHaveBeenCalled();

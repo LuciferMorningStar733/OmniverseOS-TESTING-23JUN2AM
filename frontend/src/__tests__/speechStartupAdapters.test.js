@@ -337,3 +337,18 @@ test("actual synchronous browser start/end leaves no delayed watcher",()=>{
     expect(synth.pause).not.toHaveBeenCalled();expect(jest.getTimerCount()).toBe(0);
   }finally{ua.mockRestore();}
 });
+
+test.each([[.75,"-25%"],[.9,"-10%"],[1,"+0%"],[1.15,"+15%"],[1.3,"+30%"]])("selected Edge speed %s forwards provider rate %s; no invented pitch",async(rate,providerRate)=>{
+  global.fetch.mockResolvedValue({ok:true,blob:()=>Promise.resolve({size:250})});
+  localStorage.setItem("cortex_edge_voice_id","en-GB-RyanNeural");
+  const owner=speakCortex("Fixture",{voiceEngine:"edge",rate,pitch:1.2});
+  await tick();const body=JSON.parse(global.fetch.mock.calls[0][1].body);
+  expect(body).toMatchObject({voice:"en-GB-RyanNeural",rate:providerRate});
+  expect(body).not.toHaveProperty("pitch");owner.cancel();
+  expect(jest.getTimerCount()).toBe(0);
+});
+
+test.each([{rate:0},{rate:NaN},{rate:3},{voiceId:"invalid"}])("invalid explicit Edge selection fails without contacting provider: %o",async options=>{
+  const onError=jest.fn();edgeSpeak("Fixture",{...options,onError});await tick();
+  expect(onError).toHaveBeenCalledTimes(1);expect(global.fetch).not.toHaveBeenCalled();expect(jest.getTimerCount()).toBe(0);
+});

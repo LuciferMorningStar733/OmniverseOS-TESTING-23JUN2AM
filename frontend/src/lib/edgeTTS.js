@@ -1,7 +1,7 @@
-// edgeTTS.js — Microsoft Edge Neural TTS client (free, no API key required)
+// Edge neural speech via the selected online backend route; availability unverified.
 //
 // Calls the OmniverseOS backend proxy at /api/ai/tts-edge.
-// Streams free Microsoft Edge Neural voices (Ava, Andrew, Emma, Brian, Sonia, etc.).
+// Uses the selected voice and provider-relative speed; pitch remains provider default.
 //
 // Returns a cancel() function. Audio plays via HTMLAudioElement (MP3 blob URL).
 
@@ -24,11 +24,12 @@ export const EDGE_VOICES = [
 export const DEFAULT_EDGE_VOICE = "en-US-AvaNeural";
 
 export function getEdgeVoiceId() {
-  try { return localStorage.getItem(PREF_KEY) || DEFAULT_EDGE_VOICE; } catch { return DEFAULT_EDGE_VOICE; }
+  try { const id=localStorage.getItem(PREF_KEY);return EDGE_VOICES.some(v=>v.id===id)?id:DEFAULT_EDGE_VOICE; } catch { return DEFAULT_EDGE_VOICE; }
 }
 
 export function saveEdgeVoiceId(id) {
-  try { localStorage.setItem(PREF_KEY, id); } catch {}
+  if(!EDGE_VOICES.some(v=>v.id===id))return false;
+  try { localStorage.setItem(PREF_KEY, id);return localStorage.getItem(PREF_KEY)===id; } catch {return false;}
 }
 
 /**
@@ -51,8 +52,15 @@ export function edgeSpeak(rawText, {
   signal   = null,
   volume   = 1.0,
   voiceId  = null,
+  rate     = 1,
 } = {}) {
-  const voice = voiceId || getEdgeVoiceId();
+  const voice = voiceId ?? getEdgeVoiceId();
+  if(signal?.aborted)return ()=>{};
+  if(!EDGE_VOICES.some(v=>v.id===voice)||!Number.isFinite(rate)||rate<.5||rate>2){
+    onError?.(new Error("Invalid Edge voice or speed"));return ()=>{};
+  }
+  const delta=Math.round((rate-1)*100);
+  const providerRate=`${delta>=0?"+":""}${delta}%`;
   let cancelled = false;
   let audioEl   = null;
   let objectUrl = null;
@@ -108,7 +116,7 @@ export function edgeSpeak(rawText, {
             "Content-Type": "application/json",
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
-          body: JSON.stringify({ text: rawText, voice }),
+          body: JSON.stringify({ text: rawText, voice, rate: providerRate }),
           signal: ctrl.signal,
         });
 
