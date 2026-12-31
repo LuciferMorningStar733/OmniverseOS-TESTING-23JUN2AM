@@ -14,19 +14,30 @@
 import React, { useState, useRef, useCallback } from "react";
 
 function formatRelTime(iso) {
-  if (!iso) return "";
-  try {
-    const ms = Date.now() - new Date(iso).getTime();
-    const s = Math.floor(ms / 1000);
-    if (s < 60)      return "just now";
-    const m = Math.floor(s / 60);
-    if (m < 60)      return `${m}m ago`;
-    const h = Math.floor(m / 60);
-    if (h < 24)      return `${h}h ago`;
-    const d = Math.floor(h / 24);
-    if (d < 7)       return `${d}d ago`;
-    return new Date(iso).toLocaleDateString([], { month: "short", day: "numeric" });
-  } catch { return ""; }
+  if (iso === null || iso === undefined || iso === "") return "Time not recorded";
+  if (typeof iso !== "string") return "Timestamp unavailable";
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return "Timestamp unavailable";
+  const now = Date.now();
+  const ms = now - date.getTime();
+  if (ms < 0) {
+    return "Future timestamp · " + date.toLocaleString([], {
+      year: "numeric", month: "short", day: "numeric",
+      hour: "numeric", minute: "2-digit", timeZoneName: "short",
+    });
+  }
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return "just now";
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  const d = Math.floor(h / 24);
+  if (d < 7) return `${d}d ago`;
+  return date.toLocaleDateString([], {
+    month: "short", day: "numeric",
+    ...(date.getFullYear() !== new Date(now).getFullYear() ? { year: "numeric" } : {}),
+  });
 }
 
 function SessionItem({ session, isActive, accentColor, onSelect, onRename, onDelete }) {
