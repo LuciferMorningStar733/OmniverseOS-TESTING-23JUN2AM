@@ -1,6 +1,7 @@
 import {requestBrowserDestination} from "../lib/browserSession";
 import React, { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { useOS } from "../context/OSContext";
+import {useDesktopKeyboard} from "../hooks/useDesktopKeyboard";
 import { useBreakpoint } from "../hooks/useBreakpoint";
 import { loadMobilePrefs } from "../hooks/useMobilePrefs";
 import Window from "./Window";
@@ -332,91 +333,7 @@ function Desktop() {
       events.forEach((ev) => window.removeEventListener(ev, resetIdle));
     };
   }, [isTouch, resetIdle]);
-  useEffect(() => {
-    // Single global keyboard handler — extend here, never add a parallel listener.
-    const isTypingTarget = (el) => {
-      if (!el) return false;
-      const tag = el.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-      if (el.isContentEditable) return true;
-      return false;
-    };
-    const handler = (e) => {
-      // ── Esc closes overlays (works even while typing) ─────────────────────
-      if (e.key === "Escape") {
-        if (paletteOpen) { setPaletteOpen(false); return; }
-        if (missionOpen) { setMissionOpen(false); return; }
-        if (showWelcome && windows.filter((w) => !w.minimized).length === 0) { setShowWelcome(false); return; }
-        return;
-      }
-
-      // Suppress all other shortcuts while typing.
-      if (isTypingTarget(e.target)) return;
-
-      const mod = e.metaKey || e.ctrlKey;
-
-      // Ctrl/Cmd + K → Universal Search
-      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setPaletteOpen(true);
-        return;
-      }
-
-      // Ctrl/Cmd + , → Settings
-      if (mod && !e.shiftKey && !e.altKey && e.key === ",") {
-        e.preventDefault();
-        setShowWelcome(false);
-        openApp("settings");
-        return;
-      }
-
-      // Ctrl + Shift + B → Brightness
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "b") {
-        e.preventDefault();
-        toggleBrightness();
-        return;
-      }
-
-      // Ctrl + Shift + F → Focus Tunnel
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "f") {
-        e.preventDefault();
-        setFocusActive((v) => !v);
-        return;
-      }
-
-      // Ctrl/Cmd + Shift + A/B/T → App shortcuts
-      if (mod && e.shiftKey && !e.altKey) {
-        const k = e.key.toLowerCase();
-        const target =
-          k === "a" ? "chat"   :
-          k === "b" ? "browser":
-          k === "t" ? "tasks"  : null;
-        if (target) {
-          e.preventDefault();
-          setShowWelcome(false);
-          openApp(target);
-          return;
-        }
-      }
-
-      // Ctrl+Tab → Mission Control (desktop only)
-      if (isDesktop && e.ctrlKey && e.key === "Tab") {
-        e.preventDefault();
-        setMissionOpen((open) => !open);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    // Universal Search → Mission Control action dispatches this event
-    const onOpenMission = () => setMissionOpen(true);
-    const onOpenFocus   = () => setFocusActive(true);
-    window.addEventListener("om:open-mission", onOpenMission);
-    window.addEventListener("om:open-focus", onOpenFocus);
-    return () => {
-      window.removeEventListener("keydown", handler);
-      window.removeEventListener("om:open-mission", onOpenMission);
-      window.removeEventListener("om:open-focus", onOpenFocus);
-    };
-  }, [isDesktop, paletteOpen, missionOpen, showWelcome, windows, openApp, setPaletteOpen, toggleBrightness]);
+  useDesktopKeyboard({isDesktop,paletteOpen,missionOpen,showWelcome,windows,openApp,setPaletteOpen,setMissionOpen,setShowWelcome,toggleBrightness,setFocusActive});
 
   // ── Swipe gestures — available on both phones and tablets ───────────────
   const swipeStartX = useRef(null);

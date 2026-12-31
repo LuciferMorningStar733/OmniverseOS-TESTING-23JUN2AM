@@ -1,6 +1,7 @@
 import {requestBrowserDestination} from "../lib/browserSession";
-import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import React, { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import {isCompositionKey} from "../hooks/useDesktopKeyboard";
 import { useOS } from "../context/OSContext";
 import { APPS, getApp } from "../lib/apps";
 import { crud } from "../lib/api";
@@ -187,6 +188,19 @@ export default function CommandPalette() {
   const inputRef                      = useRef(null);
   const selectedRowRef                = useRef(null);
   const actionInFlightRef             = useRef(false);
+  const activationRef                 = useRef(false);
+  const panelRef                      = useRef(null);
+  // Synchronous focus eliminates orphaned timers that could steal focus
+  // from the next app. Only restore the actual opener while we own focus.
+  useLayoutEffect(()=>{
+    if(!paletteOpen)return;
+    activationRef.current=false;
+    const opener=document.activeElement,panel=panelRef.current;
+    inputRef.current?.focus({preventScroll:true});
+    return()=>{
+      if((panel?.contains(document.activeElement)||document.activeElement===document.body)&&opener?.isConnected&&opener!==document.body)opener.focus?.({preventScroll:true});
+    };
+  },[paletteOpen]);
 
   // ── Cycle placeholder examples ─────────────────────────────────────────
   useEffect(() => {
@@ -214,7 +228,6 @@ export default function CommandPalette() {
       setMemories(results[2].status === 'fulfilled' ? results[2].value : []);
       setClipboard(results[3].status === 'fulfilled' ? results[3].value : []);
     }).finally(() => { if (!cancelled) setLoading(false); });
-    setTimeout(() => inputRef.current?.focus(), 60);
     return () => { cancelled = true; };
   }, [paletteOpen]);
 
@@ -332,13 +345,16 @@ export default function CommandPalette() {
 
   // Clamp selection when results change
   useEffect(() => {
-    if (selected >= results.length) setSelected(0);
+    const bounded=results.length?Math.max(0,Math.min(selected,results.length-1)):0;
+    if(selected!==bounded)setSelected(bounded);
   }, [results.length, selected]);
 
   // ── Execute a result row ───────────────────────────────────────────────
   const activate = useCallback(async (row) => {
-    if (!row) return;
+    if (!row || activationRef.current || !paletteOpen) return;
     const p = row.payload;
+    if(p.type==="cortex_action"&&actionInFlightRef.current)return;
+    activationRef.current=true;
 
     // Save search before any early return (covers cortex + cortex_action paths)
     if (q.trim().length >= 2) {
@@ -397,14 +413,26 @@ export default function CommandPalette() {
 
     setPaletteOpen(false);
     setQ('');
-  }, [q, openApp, closeWindow, focusWindow, minimize, windows, setPaletteOpen, restoreLastWorkspace, restoreNamedWorkspace]);
+  }, [q, openApp, closeWindow, focusWindow, minimize, windows, setPaletteOpen, restoreLastWorkspace, restoreNamedWorkspace,paletteOpen]);
 
   const handleKeyDown = useCallback((e) => {
-    if (e.key === 'Escape') { setPaletteOpen(false); return; }
-    if (e.key === 'ArrowDown') { e.preventDefault(); playKeyTick(); setSelected(s => Math.min(results.length - 1, s + 1)); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); playKeyTick(); setSelected(s => Math.max(0, s - 1)); }
-    else if (e.key === 'Enter') { e.preventDefault(); playWindowOpen(); activate(results[selected]); }
-  }, [results, selected, activate, setPaletteOpen]);
+    if(e.defaultPrevented||isCompositionKey(e))return;
+    if(e.key==="Escape"){
+      e.preventDefault();e.stopPropagation();
+      if(!e.repeat)setPaletteOpen(false);
+      return;
+    }
+    if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+      e.preventDefault();e.stopPropagation();
+      if(results.length){
+        playKeyTick();
+        setSelected(s=>Math.max(0,Math.min(results.length-1,s+(e.key==="ArrowDown"?1:-1))));
+      }
+    }else if(e.key==="Enter"){
+      e.preventDefault();e.stopPropagation();
+      if(!e.repeat&&results[selected]&&!activationRef.current){playWindowOpen();activate(results[selected]);}
+    }
+  },[results,selected,activate,setPaletteOpen]);
 
   // Scroll selected item into view on keyboard navigation
   useEffect(() => {
@@ -426,6 +454,7 @@ export default function CommandPalette() {
         data-testid="command-palette"
       >
         <motion.div
+          ref={panelRef}
           initial={{ y: -20, opacity: 0, scale: 0.97 }}
           animate={{ y: 0,   opacity: 1, scale: 1    }}
           exit={{    y: -14, opacity: 0, scale: 0.98  }}
@@ -469,7 +498,6 @@ export default function CommandPalette() {
             <input
               ref={inputRef}
               data-testid="palette-input"
-              autoFocus
               value={q}
               role="combobox"
               aria-label="Command palette search"
@@ -674,10 +702,17 @@ export default function CommandPalette() {
                           data-testid={`palette-result-${row.source}-${idx}`}
                           role="option"
                           aria-selected={isSel}
-                          tabIndex={isSel ? 0 : -1}
+                          tabIndex={-1}
                           onMouseEnter={() => setSelected(idx)}
                           onClick={() => activate(row)}
-                          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(row); } }}
+                          onKeyDown={e=>{
+                            if(e.defaultPrevented||isCompositionKey(e))return;
+                            if(e.key==="Enter"||e.key===" "){
+                              e.preventDefault();e.stopPropagation();if(!e.repeat)activate(row);
+                            }else if(["Escape","ArrowDown","ArrowUp"].includes(e.key)){
+                              inputRef.current?.focus({preventScroll:true});handleKeyDown(e);
+                            }
+                          }}
                           style={{
                             width: '100%', textAlign: 'left',
                             display: 'flex', alignItems: 'center', gap: 12,
