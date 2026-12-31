@@ -530,6 +530,17 @@ api.include_router(create_fish_speech_router(
 ))
 
 
+# An installed package is not proof of a usable local voice model. The
+# operator supplies the files; this endpoint never downloads model assets.
+from routers.kokoro_speech import create_kokoro_speech_router
+api.include_router(create_kokoro_speech_router(
+    get_current_user, rate_limit,
+    model_path=os.environ.get("KOKORO_MODEL_PATH", str(Path(__file__).resolve().parent / "kokoro-v1_0.onnx")),
+    voices_path=os.environ.get("KOKORO_VOICES_PATH", str(Path(__file__).resolve().parent / "voices-v1_0.bin")),
+    timeout_s=os.environ.get("KOKORO_TTS_TIMEOUT", "25"),
+))
+
+
 # ---------- Routes: Auth ----------
 @api.get("/")
 async def root():

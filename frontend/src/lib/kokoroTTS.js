@@ -1,14 +1,7 @@
-// kokoroTTS.js — Kokoro TTS client (free, no API key)
-//
-// Calls the OmniverseOS backend proxy at /api/ai/tts-kokoro.
-// The backend runs Kokoro-82M (Apache 2.0) locally — no external service,
-// no API key, completely free forever.
-//
-// Model quality: ⭐⭐⭐⭐½ — beats Amazon Polly, rival of ElevenLabs standard.
-// First request triggers a one-time ~320MB model download on the backend.
-// Every subsequent request is served from the in-memory singleton: ~200–500ms.
-//
-// Returns a cancel() function. Audio plays via HTMLAudioElement (WAV blob URL).
+// Kokoro speech uses the selected server-local model at /api/ai/tts-kokoro.
+// Requires operator-provisioned model and voice files plus installed packages.
+// No model download or alternate speech provider is attempted by this client.
+// Returns a cancel() function and plays the resulting WAV via HTMLAudioElement.
 
 import { API } from "./api";
 import { watchAudioCompletion } from "./audioCompletion";
@@ -140,7 +133,7 @@ export function kokoroSpeak(rawText, {
 
         if (!res.ok) {
           let errMsg = `Kokoro TTS HTTP ${res.status}`;
-          if (res.status === 503) errMsg = "Kokoro TTS: model not yet installed on server — run: pip install kokoro-onnx soundfile";
+          if (res.status === 503) errMsg = "Kokoro TTS: local model unavailable or worker busy";
           if (res.status === 502) errMsg = "Kokoro TTS synthesis failed — check backend logs";
           const err = new Error(errMsg);
           err.status = res.status;
