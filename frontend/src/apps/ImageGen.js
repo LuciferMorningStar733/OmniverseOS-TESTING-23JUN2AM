@@ -167,7 +167,7 @@ function ImageWorkspace({state}){
      {history&&(history.hasMore||history.invalid>0)&&<p className="text-xs text-amber-300 mb-2">Partial history. {history.invalid>0?`${history.invalid} unavailable or invalid images omitted.`:""}</p>}
      {status==="loading"&&!history?<p className="text-xs text-slate-500">Loading history…</p>:!history?<p role="alert" className="text-xs text-amber-300">History unavailable. Refresh to retry.</p>:gallery.length===0?<p className="text-xs text-slate-500">{history.hasMore||history.invalid?"No verified images in this partial snapshot.":"No recorded images yet."}</p>:null}
      <div className="grid grid-cols-3 sm:grid-cols-2 gap-2">
-      {gallery.map(img=><button key={img.id} onClick={()=>selectImage(img)} title={img.prompt} aria-label={`View ${img.prompt}`}
+      {gallery.map(img=><button key={img.id} onClick={()=>selectImage(img)} title={img.prompt} aria-label={`View ${img.prompt}${broken.includes(img.id)?" (preview unavailable)":""}`} aria-pressed={shown?.id===img.id}
        className={`rounded-lg overflow-hidden aspect-square border transition relative ${shown?.id===img.id?"border-[#00F0FF]":"border-white/10 hover:border-white/30"}`}>
        {broken.includes(img.id)?<div className="flex items-center justify-center h-full text-slate-500"><i className="fa-solid fa-image-slash"/></div>:<img src={imageSrc(img)} alt={img.prompt} className="w-full h-full object-cover" onError={()=>setBroken(x=>[...x,img.id])}/>}
       </button>)}

@@ -1,0 +1,41 @@
+import React from "react";
+import {render,screen,within,fireEvent} from "@testing-library/react";
+import ImageGen from "../apps/ImageGen";
+import {getAuthToken,imageWorkspaceApi} from "../lib/api";
+import fixture from "./imageWorkspaceFixture.json";
+jest.mock("../lib/api",()=>({getAuthToken:jest.fn(),imageWorkspaceApi:{status:jest.fn(),history:jest.fn(),legacyHistory:jest.fn(),pending:jest.fn(),generate:jest.fn(),job:jest.fn(),operation:jest.fn()}}));
+const asset=(suffix,prompt)=>({...fixture,id:"96da4682-9b7a-49aa-b17e-bca0373d6e"+suffix,operation_id:"96da4682-9b7a-49aa-b17e-bca0373d7e"+suffix,prompt,provider:"Server-local PyTorch",model:"Configured local FLUX",runtime:"server_local",created_at:"2026-12-30T12:00:00Z"});
+test("image history identifies current selection and unavailable thumbnails without generation",async()=>{
+ getAuthToken.mockReturnValue("fixture");
+ imageWorkspaceApi.status.mockResolvedValue({schema:1,status:"configured",local_available:true,cloud_available:false,runtime:"server_local",selected_model:"Configured local FLUX",message:"Configured fixture"});
+ imageWorkspaceApi.history.mockResolvedValue({schema:1,items:[asset("55","Blue fixture"),asset("56","Red fixture")],has_more:false,invalid_count:0,limit:12});
+ imageWorkspaceApi.pending.mockResolvedValue({schema:1,items:[],has_more:false});
+ render(<ImageGen/>);
+ const first=await screen.findByRole("button",{name:"View Blue fixture"}),second=screen.getByRole("button",{name:"View Red fixture"});
+ expect(first).toHaveAttribute("aria-pressed","true");expect(second).toHaveAttribute("aria-pressed","false");
+ expect(first).toHaveClass("border-[#00F0FF]");
+ fireEvent.click(second);
+ expect(first).toHaveAttribute("aria-pressed","false");expect(second).toHaveAttribute("aria-pressed","true");expect(second).toHaveClass("border-[#00F0FF]");
+ fireEvent.error(within(second).getByRole("img",{name:"Red fixture"}));
+ expect(screen.getByRole("button",{name:"View Red fixture (preview unavailable)"})).toBe(second);
+ expect(second).toHaveAttribute("aria-pressed","true");expect(screen.getByText("Image unavailable")).toBeInTheDocument();
+ fireEvent.click(first);
+ expect(first).toHaveAttribute("aria-pressed","true");expect(second).toHaveAttribute("aria-pressed","false");expect(screen.queryByText("Image unavailable")).not.toBeInTheDocument();
+ expect(imageWorkspaceApi.generate).not.toHaveBeenCalled();expect(imageWorkspaceApi.operation).not.toHaveBeenCalled();expect(imageWorkspaceApi.job).not.toHaveBeenCalled();
+});
+
+test("unselected broken thumbnail communicates unavailable preview without selecting it",async()=>{
+ getAuthToken.mockReturnValue("fixture");
+ imageWorkspaceApi.status.mockResolvedValue({schema:1,status:"configured",local_available:true,cloud_available:false,runtime:"server_local",selected_model:"Configured local FLUX",message:"Configured fixture"});
+ imageWorkspaceApi.history.mockResolvedValue({schema:1,items:[asset("55","Blue fixture"),asset("56","Red fixture")],has_more:false,invalid_count:0,limit:12});
+ imageWorkspaceApi.pending.mockResolvedValue({schema:1,items:[],has_more:false});
+ render(<ImageGen/>);
+ const first=await screen.findByRole("button",{name:"View Blue fixture"}),second=screen.getByRole("button",{name:"View Red fixture"});
+ fireEvent.error(within(second).getByRole("img",{name:"Red fixture"}));
+ expect(screen.getByRole("button",{name:"View Red fixture (preview unavailable)"})).toBe(second);
+ expect(first).toHaveAttribute("aria-pressed","true");
+ expect(second).toHaveAttribute("aria-pressed","false");
+ expect(first).toHaveClass("border-[#00F0FF]");
+ expect(screen.queryByText("Image unavailable")).not.toBeInTheDocument();
+ expect(imageWorkspaceApi.generate).not.toHaveBeenCalled();
+});
