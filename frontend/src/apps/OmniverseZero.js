@@ -19,6 +19,7 @@ import {
 export default function OmniverseZero() {
   const [inputText, setInputText] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
+  const [pendingDisplay, setPendingDisplay] = useState(null);
   const [activeTab, setActiveTab] = useState("zero"); // "zero" | "warroom" | "collider" | "missing" | "timemachine" | "dontsolve" | "branches" | "finalboss" | "synthesis" | "verdict"
   const [modeResults, setModeResults] = useState({});
   const requestInFlight = useRef(false);
@@ -36,6 +37,15 @@ export default function OmniverseZero() {
   };
   const currentResult = resultFor(activeTab);
   const analysisLabel = zeroAnalysisLabel(currentResult, activeTab);
+  const pendingMatches = pendingDisplay?.mode === activeTab && pendingDisplay.signature === JSON.stringify(payloadFor(activeTab));
+  const visibleAnalysisLabel = isProcessing && !currentResult ? "NOT ANALYSED · REQUEST IN PROGRESS" : analysisLabel;
+  const pendingContext = isProcessing && pendingDisplay
+    ? ` · Running specialist: ${pendingDisplay.mode}${pendingDisplay.mode !== activeTab ? " (different specialist)" : !pendingMatches ? " (earlier input)" : ""}`
+    : "";
+  const priorContext = isProcessing && pendingMatches && currentResult
+    ? (analysisLabel.startsWith("AI ANALYSIS") || analysisLabel.startsWith("PARTIAL ANALYSIS")
+      ? " · Previous response shown while refreshing" : " · Previous attempt status shown while refreshing")
+    : "";
   const zeroResult = resultFor("zero");
   const zeroData = useMemo(() => processOmniverseZero(inputText, zeroResult), [inputText, zeroResult]);
   const aiColliderResult = zeroAnalysisLabel(zeroResult, "zero").startsWith("AI ANALYSIS") ||
@@ -62,6 +72,7 @@ export default function OmniverseZero() {
     const signature = JSON.stringify(payload);
     requestInFlight.current = true;
     setIsProcessing(true);
+    setPendingDisplay({ mode, signature });
     try {
       const data = await runLiveOmniverseZero(payload.problem, {
         source: "OmniverseZero", app: "zero",
@@ -72,6 +83,7 @@ export default function OmniverseZero() {
     } finally {
       requestInFlight.current = false;
       setIsProcessing(false);
+      setPendingDisplay(null);
     }
   };
 
@@ -215,7 +227,7 @@ export default function OmniverseZero() {
             HERO INPUT: PASTE MESSY SITUATION / PROBLEM / IDEA / DECISION / CODE / SCREENSHOT TEXT
           </div>
           <div role="status" data-testid="zero-analysis-status" style={{ fontSize: 10, color: "#F59E0B", fontFamily: "monospace", marginBottom: 6 }}>
-            {analysisLabel} · selected specialist: {activeTab}
+            {visibleAnalysisLabel} · selected specialist: {activeTab}{pendingContext}{priorContext}
           </div>
           <textarea
             data-testid="zero-input"

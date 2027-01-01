@@ -1,0 +1,38 @@
+import React from "react";
+import {act,fireEvent,render,screen} from "@testing-library/react";
+import OmniverseZero from "../apps/OmniverseZero";
+import {runLiveOmniverseZero} from "../lib/cortexZeroEngine";
+jest.mock("../lib/cortexZeroEngine",()=>({...jest.requireActual("../lib/cortexZeroEngine"),runLiveOmniverseZero:jest.fn()}));
+const run=runLiveOmniverseZero;
+beforeEach(()=>{run.mockReset();window.matchMedia=q=>({matches:false,media:q,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){}});});
+const status=()=>screen.getByTestId("zero-analysis-status");
+const enter=()=>screen.getByRole("button",{name:/ENTER OMNIVERSE/});
+const response=label=>({mode:"zero",analysisStatus:"provider",realProblem:label,facts:["Synthetic evidence"]});
+test("pending analysis identifies submitted specialist and input rather than asking for disabled submit",async()=>{
+ let resolve;run.mockImplementationOnce(()=>new Promise(r=>resolve=r));
+ render(<OmniverseZero/>);fireEvent.change(screen.getByTestId("zero-input"),{target:{value:"Original fictional scenario"}});
+ fireEvent.click(enter());expect(screen.getByRole("button",{name:/Spinning Intelligence/})).toBeDisabled();
+ expect(status()).toHaveTextContent("NOT ANALYSED · REQUEST IN PROGRESS");
+ expect(status()).toHaveTextContent("Running specialist: zero");
+ expect(status()).not.toHaveTextContent("PRESS ENTER OMNIVERSE");
+ fireEvent.click(screen.getByRole("button",{name:/What Am I Missing/}));
+ expect(status()).toHaveTextContent("selected specialist: missing");expect(status()).toHaveTextContent("Running specialist: zero (different specialist)");
+ fireEvent.change(screen.getByTestId("zero-input"),{target:{value:"Different fictional scenario"}});
+ fireEvent.click(screen.getByRole("button",{name:/Omniverse Zero/}));
+ expect(status()).toHaveTextContent("Running specialist: zero (earlier input)");
+ expect(status()).not.toHaveTextContent("PRESS ENTER OMNIVERSE");
+ await act(async()=>resolve(response("Original fixture response")));
+ expect(status()).not.toHaveTextContent("Running specialist:");expect(status()).toHaveTextContent("NOT ANALYSED · PRESS ENTER OMNIVERSE");
+ expect(screen.queryByText("Original fixture response")).not.toBeInTheDocument();expect(run).toHaveBeenCalledTimes(1);
+});
+test("rerunning a previously analysed scenario identifies the visible result as prior until response settles",async()=>{
+ let resolve;run.mockResolvedValueOnce(response("First fixture response")).mockImplementationOnce(()=>new Promise(r=>resolve=r));
+ render(<OmniverseZero/>);fireEvent.change(screen.getByTestId("zero-input"),{target:{value:"Fictional scenario"}});
+ fireEvent.click(enter());await screen.findByText("First fixture response");
+ fireEvent.click(enter());expect(status()).toHaveTextContent("Previous response shown while refreshing");expect(status()).toHaveTextContent("Running specialist: zero");
+ expect(screen.getByText("First fixture response")).toBeInTheDocument();expect(screen.getByRole("button",{name:/Spinning Intelligence/})).toBeDisabled();
+ await act(async()=>resolve(response("Updated fixture response")));
+ expect(await screen.findByText("Updated fixture response")).toBeInTheDocument();expect(screen.queryByText("First fixture response")).not.toBeInTheDocument();
+ expect(status()).not.toHaveTextContent("Previous response shown");expect(status()).not.toHaveTextContent("Running specialist:");
+ expect(run).toHaveBeenCalledTimes(2);
+});
