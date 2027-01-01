@@ -640,11 +640,14 @@ function SoundSettingsSection() {
               System Sounds
             </div>
             <div style={{ fontSize: 11, color: "rgba(255,255,255,0.35)", fontFamily: "'JetBrains Mono', monospace", marginTop: 1 }}>
-              {prefs.master ? "All synthesized audio active" : "All audio disabled"}
+              {prefs.master ? "Master sound effects enabled" : "Master sound effects disabled"}
             </div>
           </div>
         </div>
         <button
+          role="switch"
+          aria-label="System Sounds"
+          aria-checked={!!prefs.master}
           onClick={() => setMaster(!prefs.master)}
           style={{
             width: 48, height: 28, borderRadius: 14, flexShrink: 0,
@@ -717,6 +720,9 @@ function SoundSettingsSection() {
                 </div>
               </div>
               <button
+                role="switch"
+                aria-label={cat.label}
+                aria-checked={!!prefs[cat.key]}
                 onClick={() => setCat(cat.key, !prefs[cat.key])}
                 style={{
                   width: 40, height: 24, borderRadius: 12, flexShrink: 0,
