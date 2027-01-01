@@ -7,6 +7,8 @@ import { verifyWriteReceipt } from "../lib/workspaceFiles";
 
 /* ── CyberSelect — fixed Radix UI (no invalid render props) ─────────────── */
 function CyberSelect({ value, onValueChange, options, placeholder, small }) {
+  const selectedOption=options.find(opt=>(opt.value??opt)===value);
+  const selectedLabel=selectedOption?.label??selectedOption??value;
   const triggerStyle = {
     display:"inline-flex", alignItems:"center", gap:6,
     background:"rgba(255,255,255,0.04)", border:"1px solid rgba(255,255,255,0.10)",
@@ -17,7 +19,7 @@ function CyberSelect({ value, onValueChange, options, placeholder, small }) {
   };
   return (
     <SelectPrimitive.Root value={value} onValueChange={onValueChange}>
-      <SelectPrimitive.Trigger style={triggerStyle}
+      <SelectPrimitive.Trigger aria-label={selectedLabel?`${placeholder}: ${selectedLabel}`:placeholder} style={triggerStyle}
         onMouseEnter={e=>{e.currentTarget.style.borderColor="rgba(0,240,255,0.45)";e.currentTarget.style.boxShadow="0 0 14px rgba(0,240,255,0.12)";}}
         onMouseLeave={e=>{e.currentTarget.style.borderColor="rgba(255,255,255,0.10)";e.currentTarget.style.boxShadow="none";}}>
         <SelectPrimitive.Value placeholder={placeholder}/>
