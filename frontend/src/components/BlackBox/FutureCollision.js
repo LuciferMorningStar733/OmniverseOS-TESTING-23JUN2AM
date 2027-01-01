@@ -40,7 +40,7 @@ export default function FutureCollision({
       {/* Select Two Futures to Collide */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
         {/* Timeline A Selector */}
-        <div>
+        <div role="group" aria-label="Timeline A futures">
           <div style={{ fontSize: 10, fontFamily: "monospace", color: "#00F0FF", marginBottom: 6 }}>
             TIMELINE A: {futA.name} ({futA.probability})
           </div>
@@ -48,6 +48,8 @@ export default function FutureCollision({
             {futureModel.futures.map((f) => (
               <button
                 key={f.id}
+                aria-label={`Timeline A: ${f.name}`}
+                aria-pressed={selectedFutureA === f.id}
                 onClick={() => setSelectedFutureA(f.id)}
                 style={{
                   padding: "6px 12px",
@@ -67,7 +69,7 @@ export default function FutureCollision({
         </div>
 
         {/* Timeline B Selector */}
-        <div>
+        <div role="group" aria-label="Timeline B futures">
           <div style={{ fontSize: 10, fontFamily: "monospace", color: "#A855F7", marginBottom: 6 }}>
             TIMELINE B: {futB.name} ({futB.probability})
           </div>
@@ -75,6 +77,8 @@ export default function FutureCollision({
             {futureModel.futures.map((f) => (
               <button
                 key={f.id}
+                aria-label={`Timeline B: ${f.name}`}
+                aria-pressed={selectedFutureB === f.id}
                 onClick={() => setSelectedFutureB(f.id)}
                 style={{
                   padding: "6px 12px",
