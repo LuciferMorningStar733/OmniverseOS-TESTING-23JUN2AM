@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useRef, useCallback } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import React, { useEffect, useReducer } from "react";
+import { motion } from "framer-motion";
 
 const PRESETS = [
   { label:"25m Focus",   work:25, break:5  },
@@ -11,67 +11,58 @@ const PRESETS = [
 const MODES = { work:"FOCUS", break:"BREAK", idle:"READY" };
 const MODE_COLORS = { work:"#00F0FF", break:"#39FF14", idle:"rgba(255,255,255,0.3)" };
 
-export default function FocusTimerWidget() {
-  const [preset,   setPreset]   = useState(0);
-  const [seconds,  setSeconds]  = useState(PRESETS[0].work * 60);
-  const [total,    setTotal]    = useState(PRESETS[0].work * 60);
-  const [running,  setRunning]  = useState(false);
-  const [mode,     setMode]     = useState("idle");   // "idle" | "work" | "break"
-  const [sessions, setSessions] = useState(0);
-  const intervalRef = useRef(null);
+const presetState = (preset, sessions = 0) => ({
+  preset, sessions, remainingMs: PRESETS[preset].work * 60000,
+  total: PRESETS[preset].work * 60, running: false, mode: "idle", deadline: null,
+});
 
-  const stop = useCallback(() => {
-    clearInterval(intervalRef.current);
-    intervalRef.current = null;
-    setRunning(false);
-  }, []);
+function finishPhase(state) {
+  // A completed work period offers a full, paused break. Finishing a break
+  // returns to ready; elapsed background time never starts a new period.
+  if (state.mode === "work") {
+    const total = PRESETS[state.preset].break * 60;
+    return { ...state, sessions: state.sessions + 1, remainingMs: total * 1000,
+      total, running: false, mode: "break", deadline: null };
+  }
+  return presetState(state.preset, state.sessions);
+}
+
+function timerReducer(state, action) {
+  switch (action.type) {
+    case "start":
+      if (state.running) return state;
+      return { ...state, mode: state.mode === "idle" ? "work" : state.mode,
+        running: true, deadline: action.now + state.remainingMs };
+    case "tick":
+    case "pause": {
+      if (!state.running) return state;
+      const remainingMs = Math.min(state.remainingMs, Math.max(0, state.deadline - action.now));
+      if (remainingMs <= 0) return finishPhase(state);
+      return action.type === "pause"
+        ? { ...state, remainingMs, running: false, deadline: null }
+        : { ...state, remainingMs };
+    }
+    case "reset": return presetState(state.preset, state.sessions);
+    case "preset": return presetState(action.preset, state.sessions);
+    default: return state;
+  }
+}
+
+export default function FocusTimerWidget() {
+  const [state, dispatch] = useReducer(timerReducer, undefined, () => presetState(0));
+  const { preset, remainingMs, total, running, mode, sessions, deadline } = state;
+  const seconds = Math.ceil(remainingMs / 1000);
 
   useEffect(() => {
-    if (running) {
-      intervalRef.current = setInterval(() => {
-        setSeconds(s => {
-          if (s <= 1) {
-            stop();
-            setMode(m => {
-              if (m === "work") {
-                setSessions(n => n + 1);
-                setSeconds(PRESETS[preset].break * 60);
-                setTotal(PRESETS[preset].break * 60);
-                return "break";
-              } else {
-                setSeconds(PRESETS[preset].work * 60);
-                setTotal(PRESETS[preset].work * 60);
-                return "idle";
-              }
-            });
-            return 0;
-          }
-          return s - 1;
-        });
-      }, 1000);
-    }
-    return () => clearInterval(intervalRef.current);
-  }, [running, preset, stop]);
+    if (!running) return undefined;
+    const id = setInterval(() => dispatch({ type: "tick", now: Date.now() }), 1000);
+    return () => clearInterval(id);
+  }, [running, deadline]);
 
-  const handleStart = () => {
-    if (mode === "idle") setMode("work");
-    setRunning(true);
-  };
-
-  const handleReset = () => {
-    stop();
-    setMode("idle");
-    setSeconds(PRESETS[preset].work * 60);
-    setTotal(PRESETS[preset].work * 60);
-  };
-
-  const handlePreset = (i) => {
-    stop();
-    setPreset(i);
-    setMode("idle");
-    setSeconds(PRESETS[i].work * 60);
-    setTotal(PRESETS[i].work * 60);
-  };
+  const stop = () => dispatch({ type: "pause", now: Date.now() });
+  const handleStart = () => dispatch({ type: "start", now: Date.now() });
+  const handleReset = () => dispatch({ type: "reset" });
+  const handlePreset = (i) => dispatch({ type: "preset", preset: i });
 
   const mm = Math.floor(seconds / 60).toString().padStart(2, "0");
   const ss = (seconds % 60).toString().padStart(2, "0");
@@ -88,7 +79,7 @@ export default function FocusTimerWidget() {
         <div className="font-mono text-[9px] uppercase tracking-[0.15em]" style={{ color }}>
           {MODES[mode]}
         </div>
-        <div className="flex items-center gap-1">
+        <div role="group" aria-label={`${sessions} completed focus session${sessions === 1 ? "" : "s"}`} className="flex items-center gap-1">
           {Array.from({ length: Math.min(sessions, 4) }).map((_, i) => (
             <span key={i} className="w-1.5 h-1.5 rounded-full" style={{ background: "#00F0FF" }} />
           ))}
@@ -122,7 +113,7 @@ export default function FocusTimerWidget() {
 
       {/* Controls */}
       <div className="flex gap-2 w-full justify-center">
-        <button onClick={handleReset}
+        <button aria-label="Reset focus timer" onClick={handleReset}
           className="flex-1 py-1 rounded-lg font-mono text-[9px] uppercase tracking-wider transition-colors"
           style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)", color: "rgba(255,255,255,0.4)", cursor: "pointer" }}>
           <i className="fa-solid fa-rotate-left text-[9px]" />
@@ -138,7 +129,7 @@ export default function FocusTimerWidget() {
       {/* Preset chips */}
       <div className="flex gap-1 w-full overflow-x-auto">
         {PRESETS.map((p, i) => (
-          <button key={i} onClick={() => handlePreset(i)}
+          <button key={i} aria-pressed={preset === i} onClick={() => handlePreset(i)}
             className="flex-shrink-0 px-1.5 py-0.5 rounded-md font-mono text-[8px] transition-all"
             style={{ background: preset === i ? "rgba(0,240,255,0.12)" : "rgba(255,255,255,0.03)", border: preset === i ? "1px solid rgba(0,240,255,0.3)" : "1px solid rgba(255,255,255,0.06)", color: preset === i ? "#00F0FF" : "rgba(255,255,255,0.35)", cursor: "pointer" }}>
             {p.label}
