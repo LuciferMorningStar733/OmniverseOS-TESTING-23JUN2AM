@@ -1,0 +1,33 @@
+import React from "react";
+import {act,fireEvent,render,screen,within} from "@testing-library/react";
+import Memory from "../apps/Memory";
+import {getAuthToken,memoryBoardApi} from "../lib/api";
+jest.mock("../lib/api",()=>({getAuthToken:jest.fn(),memoryBoardApi:{list:jest.fn(),legacyList:jest.fn(),timeline:jest.fn(),create:jest.fn(),patch:jest.fn(),remove:jest.fn()}}));
+const start=Date.parse("2026-01-01T00:00:00Z");
+const days=Array.from({length:364},(_,i)=>({date:new Date(start+i*86400000).toISOString().slice(0,10),count:i===3?2:i===4?1:0}));
+const timeline={schema:1,status:"complete",days,start_date:days[0].date,end_date:days.at(-1).date,total_active_days:2,total_retrievals:3,max_count:2};
+const label=d=>new Date(d.date+"T12:00:00Z").toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric",timeZone:"UTC"})+" · "+d.count+" recorded retrieval"+(d.count===1?"":"s");
+beforeEach(()=>{jest.resetAllMocks();getAuthToken.mockReturnValue("fixture");memoryBoardApi.list.mockResolvedValue({schema:1,items:[],limit:200,has_more:false,invalid_count:0});});
+const open=async()=>{await act(async()=>render(<Memory/>));fireEvent.click(screen.getByRole("button",{name:"Strength"}));fireEvent.click(screen.getByRole("button",{name:"Timeline"}));};
+test("Memory Strength Timeline exposes all 364 UTC retrieval counts without tab stops",async()=>{
+ memoryBoardApi.timeline.mockResolvedValue(timeline);await open();
+ const chart=await screen.findByRole("group",{name:"Daily recorded memory retrievals, UTC"});
+ const cells=within(chart).getAllByRole("img");expect(cells).toHaveLength(364);
+ expect(new Set(cells.map(c=>c.getAttribute("aria-label")))).toEqual(new Set(days.map(label)));
+ expect(cells.every(c=>!c.hasAttribute("tabindex"))).toBe(true);
+ expect(within(chart).getByRole("img",{name:label(days[0])})).toBeInTheDocument();
+ expect(within(chart).getByRole("img",{name:label(days[4])})).toBeInTheDocument();
+ const positive=within(chart).getByRole("img",{name:label(days[3])});
+ const tooltipCount=(_,el)=>el.tagName==="SPAN"&&el.textContent==="2 retrievals";
+ await act(async()=>fireEvent.mouseEnter(positive));expect(positive.style.transform).toBe("scale(1.4)");
+ const tooltip=await screen.findByText(tooltipCount);expect(tooltip.parentElement).toHaveTextContent(label(days[3]).split(" · ")[0]);
+ await act(async()=>fireEvent.mouseLeave(positive));expect(positive.style.transform).toBe("scale(1)");
+ expect(screen.queryByText(tooltipCount)).not.toBeInTheDocument();
+ expect(memoryBoardApi.create).not.toHaveBeenCalled();expect(memoryBoardApi.patch).not.toHaveBeenCalled();expect(memoryBoardApi.remove).not.toHaveBeenCalled();
+});
+test("incomplete timeline has no fabricated count cells",async()=>{
+ memoryBoardApi.timeline.mockResolvedValue({schema:1,status:"incomplete",days:null});await open();
+ await screen.findByText(/Timeline unavailable or incomplete/);
+ expect(screen.queryByRole("group",{name:"Daily recorded memory retrievals, UTC"})).not.toBeInTheDocument();
+ expect(memoryBoardApi.create).not.toHaveBeenCalled();expect(memoryBoardApi.patch).not.toHaveBeenCalled();expect(memoryBoardApi.remove).not.toHaveBeenCalled();
+});

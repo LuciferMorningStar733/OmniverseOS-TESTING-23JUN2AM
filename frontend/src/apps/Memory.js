@@ -352,10 +352,10 @@ function TimelineHeatmap({ data }) {
       </div>
 
       {/* Grid */}
-      <div style={{ overflowX: "auto", paddingBottom: 4 }}>
+      <div role="group" aria-label="Daily recorded memory retrievals, UTC" style={{ overflowX: "auto", paddingBottom: 4 }}>
         <div style={{ display: "inline-flex", flexDirection: "column", gap: 0 }}>
           {/* Month labels row */}
-          <div style={{ display: "flex", gap: GAP, paddingLeft: 28, marginBottom: 2 }}>
+          <div aria-hidden="true" style={{ display: "flex", gap: GAP, paddingLeft: 28, marginBottom: 2 }}>
             {weeks.map((_, w) => {
               const label = monthLabels.find(m => m.w === w);
               return (
@@ -374,7 +374,7 @@ function TimelineHeatmap({ data }) {
           {[0, 1, 2, 3, 4, 5, 6].map(dow => (
             <div key={dow} style={{ display: "flex", alignItems: "center", gap: GAP, marginBottom: GAP }}>
               {/* Day label */}
-              <div style={{
+              <div aria-hidden="true" style={{
                 width: 22, fontSize: 7.5, fontFamily: "monospace",
                 color: "rgba(255,255,255,0.25)", textAlign: "right",
                 userSelect: "none", paddingRight: 4, flexShrink: 0,
@@ -385,7 +385,7 @@ function TimelineHeatmap({ data }) {
               {weeks.map((week, w) => {
                 const cell = week[dow];
                 if (!cell) {
-                  return <div key={w} style={{ width: CELL, height: CELL, borderRadius: 2 }} />;
+                  return <div key={w} aria-hidden="true" style={{ width: CELL, height: CELL, borderRadius: 2 }} />;
                 }
                 const bgColor = heatColor(cell.count, max_count);
                 const bdColor = heatBorder(cell.count, max_count);
@@ -395,6 +395,8 @@ function TimelineHeatmap({ data }) {
                 return (
                   <div
                     key={w}
+                    role="img"
+                    aria-label={`${dateLabel} · ${cell.count} recorded retrieval${cell.count === 1 ? "" : "s"}`}
                     style={{
                       width: CELL, height: CELL, borderRadius: 2,
                       background: bgColor,
@@ -429,7 +431,7 @@ function TimelineHeatmap({ data }) {
       <div style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 10, fontSize: 9, fontFamily: "monospace", color: "rgba(255,255,255,0.3)" }}>
         <span>Less</span>
         {[0, 0.2, 0.45, 0.7, 1.0].map((v, i) => (
-          <div key={i} style={{
+          <div key={i} aria-hidden="true" style={{
             width: 9, height: 9, borderRadius: 2,
             background: heatColor(v * 5, 5),
             border: "1px solid " + heatBorder(v * 5, 5),
