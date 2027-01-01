@@ -67,6 +67,11 @@ function WatchlistSession({scope}){
   save({operation_id:globalThis.crypto.randomUUID(),revision:snapshot.revision,items:snapshot.items.filter(r=>r.id!==removal.id)});
  };
  const rows=snapshot?.items||[],visible=rows.filter(r=>(filter==="all"||r.status===filter)&&[r.title,r.notes,r.service,r.year].some(t=>t.toLowerCase().includes(search.trim().toLowerCase())));
+ const describeTitle=r=>{
+  const same=rows.filter(x=>x.title.toLowerCase()===r.title.toLowerCase());
+  const index=same.findIndex(x=>x.id===r.id);
+  return same.length>1&&index>=0?`${r.title} (${labels[r.kind]}, ${r.year||"year not recorded"}; same-title entry ${index+1} of ${same.length})`:r.title;
+ };
  const locked=!snapshot||loading||busy||!!pending;
  if(scope!==getAuthToken())return <div data-testid="watchlist-app" role="status" className="p-5 text-white">Watchlist session changed.</div>;
  return <div className="h-full overflow-y-auto text-white bg-[#05050A]" data-testid="watchlist-app">
@@ -96,14 +101,14 @@ function WatchlistSession({scope}){
     <label className="block text-xs">Notes<textarea className={field} maxLength={500} value={draft.notes} disabled={locked} onChange={e=>setDraft({...draft,notes:e.target.value})}/></label>
     <button className={control} type="submit" disabled={locked}>Save title</button>{" "}<button className={control} type="button" disabled={busy||!!pending} onClick={()=>setDraft(null)}>Cancel</button>
    </form>}
-   {removal&&<section className="border border-red-400/50 rounded-xl p-3"><p>Remove “{removal.title}” from your watchlist?</p><button className={control} disabled={locked} onClick={remove}>Confirm removal</button>{" "}<button className={control} disabled={busy||!!pending} onClick={()=>setRemoval(null)}>Keep title</button></section>}
+   {removal&&<section className="border border-red-400/50 rounded-xl p-3"><p>Remove “{describeTitle(removal)}” from your watchlist?</p><button className={control} disabled={locked} onClick={remove}>Confirm removal</button>{" "}<button className={control} disabled={busy||!!pending} onClick={()=>setRemoval(null)}>Keep title</button></section>}
    {snapshot&&<><h3 className="font-heading font-bold text-lg">{filter==="all"?"Saved titles":labels[filter]} · {visible.length}</h3>
     {!visible.length&&<p className="text-slate-400 text-sm">{rows.length?"No titles match these filters.":"Your watchlist is empty. Add a film or series to get started."}</p>}
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
      {visible.map((r,i)=><article key={r.id} className="relative group rounded-xl overflow-hidden border border-white/10">
       <div aria-hidden="true" className="aspect-[2/3] flex items-center justify-center transition-transform group-hover:scale-105" style={{background:"radial-gradient(circle at 65% 20%, "+shades[i%shades.length]+", #090b17 85%)"}}><i className="fa-solid fa-clapperboard text-4xl opacity-50"/></div>
       <div className="relative p-3 bg-[#0a0c16]"><h4 className="font-bold text-sm break-words">{r.title}</h4><p className="text-xs text-slate-400">{labels[r.kind]}{r.year?" · "+r.year:""} · {labels[r.status]}</p>{r.service&&<p className="text-xs break-words">Service note: {r.service}</p>}{r.notes&&<p className="text-xs text-slate-300 whitespace-pre-wrap break-words">{r.notes}</p>}
-       <div className="flex flex-wrap gap-1 mt-2"><button className={control} disabled={locked||!!draft||!!removal} aria-label={"Edit "+r.title} onClick={()=>setDraft({...r})}>Edit</button><button className={control} disabled={locked||!!draft||!!removal} aria-label={"Remove "+r.title} onClick={()=>setRemoval(r)}>Remove</button></div>
+       <div className="flex flex-wrap gap-1 mt-2"><button className={control} disabled={locked||!!draft||!!removal} aria-label={"Edit "+describeTitle(r)} onClick={()=>setDraft({...r})}>Edit</button><button className={control} disabled={locked||!!draft||!!removal} aria-label={"Remove "+describeTitle(r)} onClick={()=>setRemoval(r)}>Remove</button></div>
       </div></article>)}
     </div></>}
   </div>
