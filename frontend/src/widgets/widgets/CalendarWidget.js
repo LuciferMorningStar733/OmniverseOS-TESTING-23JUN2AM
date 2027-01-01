@@ -1,14 +1,25 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import { civilDate, normalizeLegacyCalendar, upcomingEvents } from "../../lib/calendarEvidence";
 
 export default function CalendarWidget() {
-  const [events, setEvents] = useState([]);
-  const today = new Date();
+  const [snapshot, setSnapshot] = useState({ status: "loading", value: null });
+  const [today, setToday] = useState(() => new Date());
   const year  = today.getFullYear();
   const month = today.getMonth();
 
   useEffect(() => {
-    api.get("/events").then((r) => setEvents(r.data || [])).catch(() => {});
+    let alive = true;
+    api.get("/events").then((r) => {
+      if (!alive) return;
+      const value = normalizeLegacyCalendar(r.data);
+      setSnapshot({ status: value ? "loaded" : "unavailable", value });
+    }).catch(() => {
+      if (alive) setSnapshot({ status: "unavailable", value: null });
+    });
+    // Advance local calendar and upcoming selection without adding network reads.
+    const timer = setInterval(() => setToday(new Date()), 60000);
+    return () => { alive = false; clearInterval(timer); };
   }, []);
 
   // Build mini-calendar grid
@@ -22,9 +33,9 @@ export default function CalendarWidget() {
   const todayDay  = today.getDate();
 
   // Next upcoming event
-  const upcoming = events
-    .filter((e) => new Date(e.date) >= new Date(today.toDateString()))
-    .sort((a, b) => new Date(a.date) - new Date(b.date))[0];
+  const { status, value } = snapshot;
+  const incomplete = !!value && (value.hasMore || value.invalid > 0);
+  const upcoming = upcomingEvents(value?.items || [], today)[0];
 
   return (
     <div className="w-full h-full flex flex-col px-3 py-2 gap-2 select-none">
@@ -63,13 +74,15 @@ export default function CalendarWidget() {
         >
           <i className="fa-solid fa-circle text-[6px] mr-1.5" />
           {upcoming.title}
-          <span className="ml-1 opacity-50">{new Date(upcoming.date).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
+          <span className="ml-1 opacity-50">{civilDate(upcoming.date).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
         </div>
       ) : (
-        <div className="text-[10px] font-mono" style={{ color: "rgba(255,255,255,0.2)" }}>
-          No upcoming events
+        <div role="status" className="text-[10px] font-mono" style={{ color: "rgba(255,255,255,0.2)" }}>
+          {status === "loading" ? "Loading calendar…" : status === "unavailable" ? "Calendar unavailable" :
+            incomplete ? "No upcoming events in loaded records" : "No upcoming events"}
         </div>
       )}
+      {incomplete && <div role="status" className="text-[9px] font-mono text-amber-300">Calendar may be incomplete</div>}
     </div>
   );
 }
