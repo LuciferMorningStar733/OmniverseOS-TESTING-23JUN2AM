@@ -194,6 +194,9 @@ function PhotoSession({scope}){
   catch{setMessage("Original download could not be started.");}
  };
  const list=page?.items||[],visible=category==="artwork"&&search.trim()?list.filter(x=>x.prompt.toLowerCase().includes(search.toLowerCase().trim())):list;
+ const artworkPartial=!!(page?.invalid||page?.hasMore);
+ const artworkEmptyTitle=artworkPartial?(list.length?"No matching saved artwork in this partial view.":"No verified artwork in this partial view."):list.length?"No saved artwork matches this search.":"No saved artwork in this view.";
+ const artworkEmptyHint=artworkPartial?(list.length?"Change or clear your search. Additional or unavailable saved artwork may exist.":"Additional or unavailable saved artwork may exist."):list.length?"Change or clear your search.":"Generate and save in Image Gen first.";
  const busy=preparing||mutating;
  const nav=(mobile)=>SIDEBAR_ITEMS.map(item=><button key={item.id} onClick={()=>switchCategory(item.id)} aria-pressed={category===item.id}
   className={mobile?`px-3 py-1 rounded-full text-xs whitespace-nowrap flex items-center gap-1.5 font-medium transition-colors ${category===item.id?"bg-[#007aff] text-white shadow-sm":"bg-white/80 text-[#374151] border border-slate-200"}`:
@@ -249,8 +252,8 @@ function PhotoSession({scope}){
     {status==="unavailable"&&<p role="alert" className="text-xs text-amber-800">{category==="artwork"?"Saved image history unavailable.":"Photo storage unavailable. The updated persistent backend is required."} Refresh to retry.</p>}
     {page&&(page.invalid>0||page.hasMore)&&<p role="status" className="text-xs text-amber-800 mb-2">{page.invalid>0?`${page.invalid} unavailable or invalid items omitted. `:""}{page.hasMore?(category==="artwork"?"Additional saved images may exist.":page.capped?"Listing limit reached; refine your search.":"More photos available on the next page."):""}</p>}
     {status==="loaded"&&visible.length===0&&<div className="py-12 text-center text-slate-500">
-     <i className="fa-solid fa-images text-4xl text-slate-300"/><p className="font-semibold text-sm mt-3">{category==="artwork"?"No saved artwork in this view.":page.invalid||page.hasMore?"No verified photos in this page.":"No photos match this view."}</p>
-     <p className="text-xs mt-1">{category==="artwork"?"Generate and save in Image Gen first.":"Choose Upload to add a photo, or change your filter."}</p>
+     <i className="fa-solid fa-images text-4xl text-slate-300"/><p className="font-semibold text-sm mt-3">{category==="artwork"?artworkEmptyTitle:page.invalid||page.hasMore?"No verified photos in this page.":"No photos match this view."}</p>
+     <p className="text-xs mt-1">{category==="artwork"?artworkEmptyHint:"Choose Upload to add a photo, or change your filter."}</p>
     </div>}
     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
      {visible.map(row=>{
