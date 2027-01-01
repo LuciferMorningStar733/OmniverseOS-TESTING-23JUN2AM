@@ -1,0 +1,23 @@
+import React from "react";
+import {act,fireEvent,render,screen} from "@testing-library/react";
+import DiscordApp from "../apps/DiscordApp";
+import {getAuthToken,privateChannelsApi} from "../lib/api";
+jest.mock("../lib/api",()=>({getAuthToken:jest.fn(),privateChannelsApi:{list:jest.fn(),note:jest.fn(),ask:jest.fn(),remove:jest.fn()}}));
+const ch="omni-general",err="Channel storage unavailable. Stored entries were not changed.";
+const entry={id:"40f8e92a-fb5d-4d05-901f-0c60d489bc99",operation_id:"40f8e92a-fb5d-4d05-901f-0c60d489bc98",channel:ch,kind:"note",text:"Private fixture note",state:"saved",provider:null,requested_model:null,answer:null,created_at:"2026-12-30T12:00:00+00:00"};
+const page=items=>({schema:1,persistent:true,channel:ch,items,offset:0,invalid_count:0,has_more:false,next_offset:null});
+beforeEach(()=>{jest.resetAllMocks();getAuthToken.mockReturnValue("fixture");});
+test.each([["empty",[]],["nonempty",[entry]]])("private channel refresh retires stale list failure after %s recovery",async(_name,items)=>{
+ let resolve;
+ privateChannelsApi.list.mockRejectedValueOnce(Error("synthetic offline")).mockImplementationOnce(()=>new Promise(r=>resolve=r)).mockRejectedValueOnce(Error("synthetic failed again"));
+ render(<DiscordApp/>);await screen.findByText(err);
+ expect(screen.queryByText(/No verified entries/)).not.toBeInTheDocument();
+ fireEvent.click(screen.getByRole("button",{name:"Refresh"}));await screen.findByText("Loading private channel…");
+ expect(screen.queryByText(err)).not.toBeInTheDocument();expect(screen.queryByText(/No verified entries/)).not.toBeInTheDocument();expect(screen.queryByText(entry.text)).not.toBeInTheDocument();
+ await act(async()=>resolve(page(items)));await screen.findByText(items.length?entry.text:/No verified entries/);
+ expect(screen.queryByText(err)).not.toBeInTheDocument();expect(screen.queryByText("Loading private channel…")).not.toBeInTheDocument();
+ fireEvent.click(screen.getByRole("button",{name:"Refresh"}));await screen.findByText(err);
+ expect(screen.queryByText(/No verified entries/)).not.toBeInTheDocument();expect(screen.queryByText(entry.text)).not.toBeInTheDocument();
+ expect(privateChannelsApi.list).toHaveBeenCalledTimes(3);
+ expect(privateChannelsApi.note).not.toHaveBeenCalled();expect(privateChannelsApi.ask).not.toHaveBeenCalled();expect(privateChannelsApi.remove).not.toHaveBeenCalled();
+});

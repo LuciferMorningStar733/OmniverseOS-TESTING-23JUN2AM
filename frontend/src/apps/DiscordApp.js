@@ -4,6 +4,7 @@ import {operationId} from "../lib/workspaceFiles";
 import {GROUPS,PROVIDERS,validMessage,normalizeChannelPage,confirmChannelEntry,confirmChannelRemoval,channelStatus} from "../lib/privateChannelEvidence";
 
 const transition=e=>e.type==="omniverse:auth-changed"||(e.type==="storage"&&(e.key===null||(e.key==="omniverse_token"&&e.oldValue!==e.newValue)));
+const CHANNEL_LIST_ERROR="Channel storage unavailable. Stored entries were not changed.";
 const btn="px-3 py-2 text-xs rounded-lg border border-white/15 hover:bg-white/10 transition disabled:opacity-40";
 export default function DiscordApp(){
  const [identity,setIdentity]=useState(()=>({scope:getAuthToken(),epoch:0}));
@@ -63,7 +64,7 @@ function ChannelPanel({scope,channel,draft,setDraft,request,setRequest}){
     const value=normalizeChannelPage(raw,ch,offset);
     if(!value)throw Error("Invalid channel listing");
     if(good())setPage(value);
-   }catch{if(good())setMessage("Channel storage unavailable. Stored entries were not changed.");}
+   }catch{if(good())setMessage(CHANNEL_LIST_ERROR);}
    finally{if(good())setLoading(false);}
   })();
   return()=>ctrl.abort();
@@ -113,7 +114,7 @@ function ChannelPanel({scope,channel,draft,setDraft,request,setRequest}){
   <h2 className="px-4 py-3 font-mono text-sm text-slate-300 border-b border-white/10"># {channel.name}</h2>
   <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3">
    {loading&&<p role="status" className="text-xs text-slate-400">Loading private channel…</p>}
-   {message&&<p role="status" className="text-xs text-amber-200">{message}</p>}
+   {message&&(message!==CHANNEL_LIST_ERROR||(!loading&&!page))&&<p role="status" className="text-xs text-amber-200">{message}</p>}
    {page&&page.invalid>0&&<p className="text-xs text-amber-200">Some stored entries could not be verified and are omitted.</p>}
    {page&&!page.items.length&&<p className="text-sm text-slate-400">No verified entries in this view. Add a note or ask Cortex.</p>}
    {page&&[...page.items].reverse().map(r=><article key={r.id} className="border-b border-white/10 pb-3">
