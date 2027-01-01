@@ -71,6 +71,7 @@ function FilterBar({ active, onChange }) {
       {FILTER_OPTIONS.map((f) => (
         <button
           key={f.id}
+          aria-pressed={active === f.id}
           onClick={() => onChange(f.id)}
           style={{
             padding: "4px 10px",
@@ -208,19 +209,27 @@ function DayGroup({ dayLabel, events }) {
 // ─── Main App ─────────────────────────────────────────────────────────────────
 export default function TimelineApp() {
   const [serverEvents, setServerEvents] = useState([]);
+  const [serverUnavailable, setServerUnavailable] = useState(false);
   const [localEvents,  setLocalEvents]  = useState([]);
   const [loading,      setLoading]      = useState(true);
   const [filter,       setFilter]       = useState("all");
   const [refreshKey,   setRefreshKey]   = useState(0);
   const scrollRef = useRef(null);
+  const readRevision = useRef(0);
 
   const load = useCallback(async () => {
+    const revision = ++readRevision.current;
     setLoading(true);
     try {
       const server = await timelineApi.list({ limit: 200 });
+      if (revision !== readRevision.current) return;
+      if (!Array.isArray(server)) throw new Error("Timeline response unavailable");
       setServerEvents(server);
+      setServerUnavailable(false);
     } catch {
-      // server events optional — local events still show
+      if (revision !== readRevision.current) return;
+      // Keep available events, but distinguish them from a verified empty read.
+      setServerUnavailable(true);
     }
     // Load local activity
     const local = getTimeline(150);
@@ -295,10 +304,11 @@ export default function TimelineApp() {
             fontSize: 10, color: "rgba(255,255,255,0.3)",
             fontFamily: "'JetBrains Mono', monospace", marginTop: 2,
           }}>
-            {filteredEvents.length} events
+            {filter === "all" ? `${allEvents.length} events` : `${filteredEvents.length} of ${allEvents.length} events`}
           </div>
         </div>
         <button
+          aria-label="Refresh timeline"
           onClick={() => setRefreshKey((k) => k + 1)}
           style={{
             width: 32, height: 32,
@@ -316,10 +326,16 @@ export default function TimelineApp() {
       {/* Filter bar */}
       <FilterBar active={filter} onChange={setFilter} />
 
+      {!loading && serverUnavailable && (
+        <div role="status" style={{ padding: "8px 20px", fontSize: 11, color: "#fbbf24" }}>
+          Server timeline unavailable. Previously loaded events may be out of date.
+        </div>
+      )}
+
       {/* Event list */}
       <div ref={scrollRef} style={{ flex: 1, overflowY: "auto" }}>
         {loading ? (
-          <div style={{
+          <div role="status" aria-label="Loading timeline" style={{
             display: "flex", alignItems: "center", justifyContent: "center",
             height: 200,
           }}>
@@ -334,11 +350,13 @@ export default function TimelineApp() {
           }}>
             <i className="fa-solid fa-timeline"
                style={{ fontSize: 32, marginBottom: 12, display: "block", opacity: 0.15 }} />
-            No timeline events yet.
-            <br />
-            <span style={{ fontSize: 12 }}>
-              Events appear automatically as you work.
-            </span>
+            {allEvents.length > 0 ? (
+              <>No matching timeline events in {FILTER_OPTIONS.find((f) => f.id === filter)?.label || "this filter"}.<br/><span style={{ fontSize: 12 }}>Choose All to see available events.</span></>
+            ) : serverUnavailable ? (
+              <>No available timeline events.<br/><span style={{ fontSize: 12 }}>Refresh to retry server history.</span></>
+            ) : (
+              <>No timeline events yet.<br/><span style={{ fontSize: 12 }}>Events appear automatically as you work.</span></>
+            )}
           </div>
         ) : (
           <AnimatePresence>
