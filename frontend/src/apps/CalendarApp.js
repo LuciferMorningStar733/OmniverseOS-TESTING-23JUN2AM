@@ -45,7 +45,13 @@ function CountdownBadge({ date, now }) {
 }
 
 /* ── Month grid ─────────────────────────────────────────────────────── */
-function MonthView({ events, month, onDayClick, now }) {
+function dayDescription(count, incomplete, status) {
+  const events = `${count} event${count===1?"":"s"}`;
+  if(status==="loading")return `Refreshing calendar; ${events} in last loaded records`;
+  if(status!=="loaded")return "Calendar events unavailable";
+  return incomplete?`${count} loaded event${count===1?"":"s"}; calendar may be incomplete`:events;
+}
+function MonthView({ events, month, onDayClick, now, incomplete, status }) {
   const y=month.getFullYear(), m=month.getMonth();
   const first=new Date(y,m,1).getDay(), days=new Date(y,m+1,0).getDate();
   const cells = Array.from({ length:42 }, (_,i)=>{ const d=i-first+1; return (d<1||d>days)?null:new Date(y,m,d); });
@@ -66,6 +72,7 @@ function MonthView({ events, month, onDayClick, now }) {
           const isPast=d&&dStr<today;
           return (
             <motion.button key={i} onClick={()=>d&&onDayClick(d)} disabled={!d} aria-label={d?`Open ${dStr}`:undefined}
+              aria-description={d?dayDescription(evs.length,incomplete,status):undefined} aria-current={isToday?"date":undefined}
               whileHover={d?{scale:1.02}:{}}
               className="relative rounded-xl p-1.5 sm:p-2 text-left transition-all"
               style={{
@@ -96,7 +103,7 @@ function MonthView({ events, month, onDayClick, now }) {
 }
 
 /* ── Week view ─────────────────────────────────────────────────────── */
-function WeekView({ events, anchor, onDayClick, now }) {
+function WeekView({ events, anchor, onDayClick, now, incomplete, status }) {
   const mon = weekStart(anchor);
   const days = Array.from({ length:7 }, (_,i)=>{ const d=new Date(mon); d.setDate(mon.getDate()+i); return d; });
   const today = localDateKey(now);
@@ -109,7 +116,7 @@ function WeekView({ events, anchor, onDayClick, now }) {
           const evs=events.filter(e=>e.date===dStr);
           const isToday=dStr===today;
           return (
-            <motion.button key={i} onClick={()=>onDayClick(d)} aria-label={`Open ${dStr}`} className="rounded-xl overflow-hidden text-left self-start" style={{ border:isToday?"1px solid rgba(0,240,255,0.3)":"1px solid rgba(255,255,255,0.04)", minHeight:120 }}>
+            <motion.button key={i} onClick={()=>onDayClick(d)} aria-label={`Open ${dStr}`} aria-description={dayDescription(evs.length,incomplete,status)} aria-current={isToday?"date":undefined} className="rounded-xl overflow-hidden text-left self-start" style={{ border:isToday?"1px solid rgba(0,240,255,0.3)":"1px solid rgba(255,255,255,0.04)", minHeight:120 }}>
               <div className={`px-2 py-1.5 text-center text-[10px] font-mono ${isToday?"bg-[rgba(0,240,255,0.1)] text-[#00F0FF] font-bold":"text-slate-500"}`}
                 style={{ borderBottom:"1px solid rgba(255,255,255,0.04)" }}>
                 <div>{["M","T","W","T","F","S","S"][i]}</div>
@@ -411,8 +418,8 @@ function CalendarWorkspace({state}) {
         <AnimatePresence mode="wait">
           <motion.div key={view} initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-6}}
             transition={{duration:0.22}} className="flex flex-col flex-1 overflow-hidden">
-            {value&&view==="month" && <MonthView events={events} month={month} now={now} onDayClick={handleDayClick}/>} 
-            {value&&view==="week" && <WeekView events={events} anchor={month} now={now} onDayClick={handleDayClick}/>} 
+            {value&&view==="month" && <MonthView events={events} month={month} now={now} incomplete={incomplete} status={status} onDayClick={handleDayClick}/>} 
+            {value&&view==="week" && <WeekView events={events} anchor={month} now={now} incomplete={incomplete} status={status} onDayClick={handleDayClick}/>} 
             {value&&view==="agenda" && <AgendaView events={events} now={now} incomplete={incomplete} onDayClick={handleDayClick}/>} 
           </motion.div>
         </AnimatePresence>

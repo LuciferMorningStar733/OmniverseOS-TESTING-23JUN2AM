@@ -1,0 +1,27 @@
+import React from "react";
+import {act,fireEvent,render,screen,waitFor} from "@testing-library/react";
+import CalendarApp from "../apps/CalendarApp";
+import {calendarBoardApi,getAuthToken} from "../lib/api";
+import {localDateKey} from "../lib/calendarEvidence";
+jest.mock("../lib/api",()=>({getAuthToken:jest.fn(),calendarBoardApi:{list:jest.fn(),create:jest.fn(),remove:jest.fn(),legacyList:jest.fn(),legacyCreate:jest.fn()}}));
+test("calendar day descriptions expose exact displayed counts and honest snapshot status",async()=>{
+ getAuthToken.mockReturnValue("fixture");window.matchMedia=q=>({matches:true,media:q,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){}});
+ const now=new Date(),day=localDateKey(now),other=new Date(now);other.setDate(now.getDate()===1?2:now.getDate()-1);
+ const otherKey=localDateKey(other);
+ const rows=Array.from({length:3},(_,i)=>({id:"fixture"+i,title:"Fixture event "+i,date:day,time:"12:00",color:"#00F0FF",description:"Synthetic"}));
+ const board=(has_more=false)=>({schema:1,items:rows,has_more,invalid_count:0,limit:200});
+ let resolve;
+ calendarBoardApi.list.mockResolvedValueOnce(board()).mockResolvedValueOnce(board(true)).mockImplementationOnce(()=>new Promise(r=>resolve=r)).mockRejectedValueOnce(Error("synthetic offline"));
+ render(<CalendarApp/>);
+ const dayButton=()=>screen.getByRole("button",{name:"Open "+day});
+ const current=await screen.findByRole("button",{name:"Open "+day});expect(current).toHaveAttribute("aria-description","3 events");expect(current).toHaveAttribute("aria-current","date");
+ const empty=screen.getByRole("button",{name:"Open "+otherKey});expect(empty).toHaveAttribute("aria-description","0 events");expect(empty).not.toHaveAttribute("aria-current");
+ fireEvent.click(screen.getByRole("button",{name:"Week"}));await waitFor(()=>expect(screen.getAllByRole("button",{name:/^Open \d{4}-\d{2}-\d{2}$/})).toHaveLength(7));
+ expect(dayButton()).toHaveAttribute("aria-description","3 events");expect(dayButton()).toHaveAttribute("aria-current","date");
+ fireEvent.click(screen.getByRole("button",{name:"Refresh"}));await screen.findByText(/Showing latest 200 events/);expect(dayButton()).toHaveAttribute("aria-description","3 loaded events; calendar may be incomplete");
+ for(const cell of screen.getAllByRole("button",{name:/^Open \d{4}-\d{2}-\d{2}$/}).filter(b=>b!==dayButton()))expect(cell).toHaveAttribute("aria-description","0 loaded events; calendar may be incomplete");
+ fireEvent.click(screen.getByRole("button",{name:"Refresh"}));await screen.findByText(/Loading calendar/);expect(dayButton()).toHaveAttribute("aria-description","Refreshing calendar; 3 events in last loaded records");
+ await act(async()=>resolve(board()));expect(dayButton()).toHaveAttribute("aria-description","3 events");
+ fireEvent.click(screen.getByRole("button",{name:"Refresh"}));await screen.findByText(/Calendar unavailable/);expect(screen.queryByRole("button",{name:"Open "+day})).not.toBeInTheDocument();
+ expect(calendarBoardApi.create).not.toHaveBeenCalled();expect(calendarBoardApi.remove).not.toHaveBeenCalled();expect(calendarBoardApi.legacyCreate).not.toHaveBeenCalled();
+});
