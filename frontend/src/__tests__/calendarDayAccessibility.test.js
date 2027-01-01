@@ -12,11 +12,14 @@ test("calendar day descriptions expose exact displayed counts and honest snapsho
  const board=(has_more=false)=>({schema:1,items:rows,has_more,invalid_count:0,limit:200});
  let resolve;
  calendarBoardApi.list.mockResolvedValueOnce(board()).mockResolvedValueOnce(board(true)).mockImplementationOnce(()=>new Promise(r=>resolve=r)).mockRejectedValueOnce(Error("synthetic offline"));
- render(<CalendarApp/>);
+ const view=render(<CalendarApp/>);
  const dayButton=()=>screen.getByRole("button",{name:"Open "+day});
  const current=await screen.findByRole("button",{name:"Open "+day});expect(current).toHaveAttribute("aria-description","3 events");expect(current).toHaveAttribute("aria-current","date");
  const empty=screen.getByRole("button",{name:"Open "+otherKey});expect(empty).toHaveAttribute("aria-description","0 events");expect(empty).not.toHaveAttribute("aria-current");
- fireEvent.click(screen.getByRole("button",{name:"Week"}));await waitFor(()=>expect(screen.getAllByRole("button",{name:/^Open \d{4}-\d{2}-\d{2}$/})).toHaveLength(7));
+ fireEvent.click(screen.getByRole("button",{name:"Week"}));
+ // Wait for the real outgoing month animation; avoid repeatedly traversing the 31-button accessibility tree during it.
+ await waitFor(()=>expect(view.container.querySelectorAll('button[aria-label^="Open "]')).toHaveLength(7),{timeout:5000,interval:100});
+ expect(screen.getAllByRole("button",{name:/^Open \d{4}-\d{2}-\d{2}$/})).toHaveLength(7);
  expect(dayButton()).toHaveAttribute("aria-description","3 events");expect(dayButton()).toHaveAttribute("aria-current","date");
  fireEvent.click(screen.getByRole("button",{name:"Refresh"}));await screen.findByText(/Showing latest 200 events/);expect(dayButton()).toHaveAttribute("aria-description","3 loaded events; calendar may be incomplete");
  for(const cell of screen.getAllByRole("button",{name:/^Open \d{4}-\d{2}-\d{2}$/}).filter(b=>b!==dayButton()))expect(cell).toHaveAttribute("aria-description","0 loaded events; calendar may be incomplete");

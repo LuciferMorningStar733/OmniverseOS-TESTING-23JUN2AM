@@ -136,7 +136,7 @@ const MacOSTrafficLights = memo(function MacOSTrafficLights({
       <button
         data-testid={`window-max-${win.app}`}
         onClick={(e) => { e.stopPropagation(); playGlassTap(); handleMaximize(); }}
-        aria-label="Maximize window"
+        aria-label={win.maximized ? "Restore window" : "Maximize window"}
         title={win.maximized ? "Restore" : "Maximize"}
         style={{
           width: 12, height: 12, borderRadius: "50%",

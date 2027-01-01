@@ -40,10 +40,11 @@ test("date selection and uncertain create retries exact operation",async()=>{
 });
 test("week navigation changes actual dates by seven; cap and legacy state explicit",async()=>{
  calendarBoardApi.list.mockResolvedValue(board([{...item,time:null}],true,2));
- render(<CalendarApp/>);await screen.findByText(/Showing latest 200 events/);expect(screen.getByText(/Some event times are unknown/)).toBeInTheDocument();
+ const view=render(<CalendarApp/>);await screen.findByText(/Showing latest 200 events/);expect(screen.getByText(/Some event times are unknown/)).toBeInTheDocument();
  fireEvent.click(screen.getByRole("button",{name:"Week"}));await waitFor(()=>expect(screen.getByRole("button",{name:"Next week"})).toBeInTheDocument());
  // The exiting month also contains both dates at the start of a month. Wait for the real seven-day view before navigating.
- await waitFor(()=>{expect(screen.getAllByRole("button",{name:/^Open \d{4}-\d{2}-\d{2}$/})).toHaveLength(7);expect(screen.getByRole("button",{name:"Open "+day})).toBeInTheDocument();});
+ await waitFor(()=>expect(view.container.querySelectorAll('button[aria-label^="Open "]')).toHaveLength(7),{timeout:5000,interval:100});
+ expect(screen.getAllByRole("button",{name:/^Open \d{4}-\d{2}-\d{2}$/})).toHaveLength(7);expect(screen.getByRole("button",{name:"Open "+day})).toBeInTheDocument();
  fireEvent.click(screen.getByRole("button",{name:"Next week"}));const d=new Date();d.setDate(d.getDate()+7);
  await waitFor(()=>{expect(screen.getAllByRole("button",{name:/^Open \d{4}-\d{2}-\d{2}$/})).toHaveLength(7);expect(screen.getByRole("button",{name:"Open "+localDateKey(d)})).toBeInTheDocument();expect(screen.queryByRole("button",{name:"Open "+day})).not.toBeInTheDocument();});
 });

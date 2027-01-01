@@ -1,0 +1,24 @@
+import React from "react";
+import {act,render,screen} from "@testing-library/react";
+import Window from "../components/Window";
+import {useOS} from "../context/OSContext";
+import {playWindowClose,playMinimize,playGlassTap,playSnap} from "../lib/soundEngine";
+jest.mock("../context/OSContext",()=>({useOS:jest.fn()}));
+jest.mock("../hooks/useBreakpoint",()=>({useBreakpoint:()=>({isMobile:false,isTablet:false,isTouch:false})}));
+jest.mock("../lib/soundEngine",()=>({playWindowClose:jest.fn(),playMinimize:jest.fn(),playGlassTap:jest.fn(),playSnap:jest.fn()}));
+test("desktop traffic light names the actual maximize or restore operation",()=>{
+ window.matchMedia=q=>({matches:true,media:q,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){}});
+ const actions={closeWindow:jest.fn(),focusWindow:jest.fn(),updateWindow:jest.fn(),toggleMaximize:jest.fn(),minimize:jest.fn()};
+ useOS.mockReturnValue({...actions,activeId:"fixture"});
+ const win={id:"fixture",app:"notes",x:100,y:100,w:600,h:400,z:100,minimized:false,maximized:false};
+ const node=max=><Window win={{...win,maximized:max}}><p>Synthetic window content</p></Window>;
+ const {rerender}=render(node(false));const green=screen.getByTestId("window-max-notes");
+ expect(screen.getByRole("button",{name:"Maximize window"})).toBe(green);expect(green).toHaveAttribute("title","Maximize");
+ rerender(node(true));expect(screen.getByRole("button",{name:"Restore window"})).toBe(green);expect(green).toHaveAttribute("title","Restore");
+ expect(screen.queryByRole("button",{name:"Maximize window"})).not.toBeInTheDocument();
+ act(()=>green.focus());expect(green).toHaveFocus();
+ rerender(node(false));expect(screen.getByRole("button",{name:"Maximize window"})).toBe(green);expect(green).toHaveAttribute("title","Maximize");
+ expect(screen.getByText("Synthetic window content")).toBeInTheDocument();
+ for(const action of Object.values(actions))expect(action).not.toHaveBeenCalled();
+ for(const action of [playWindowClose,playMinimize,playGlassTap,playSnap])expect(action).not.toHaveBeenCalled();
+});
