@@ -37,6 +37,7 @@ export default function WindowsPhoneTaskSwitcher({ isOpen, onClose, onOpenApp })
             multitasking
           </h2>
           <button
+            aria-label="Close task switcher"
             onClick={onClose}
             style={{
               background: "transparent",
@@ -69,7 +70,7 @@ export default function WindowsPhoneTaskSwitcher({ isOpen, onClose, onOpenApp })
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            {openWindows.map((win) => {
+            {openWindows.map((win, index) => {
               const app = getApp(win.app) || { name: win.app, icon: "fa-window-maximize", color: "#0078D7" };
               const isActive = win.id === activeId;
 
@@ -116,6 +117,7 @@ export default function WindowsPhoneTaskSwitcher({ isOpen, onClose, onOpenApp })
                     </div>
 
                     <button
+                      aria-label={`Close ${app.name} window (${index+1} of ${openWindows.length})`}
                       onClick={(e) => {
                         e.stopPropagation();
                         playWindowClose();
