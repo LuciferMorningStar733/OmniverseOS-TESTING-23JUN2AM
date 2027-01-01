@@ -32,6 +32,9 @@ function ToggleRow({ label, desc, value, onChange }) {
         {desc && <div className="text-xs text-slate-500 mt-0.5">{desc}</div>}
       </div>
       <button
+        role="switch"
+        aria-label={label}
+        aria-checked={!!value}
         onClick={() => onChange(!value)}
         style={{
           width: 44, height: 26, borderRadius: 13, flexShrink: 0,
