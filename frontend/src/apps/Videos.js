@@ -45,6 +45,13 @@ function LocalVideos({scope}){
   setMessage("Removed from this session; original file unchanged.");
  };
  const selected=entries.find(row=>row.id===selection?.id);
+ // A local session can contain different files sharing a name and size.
+ // Reuse the existing opaque session ID only to distinguish ambiguous labels;
+ // it never enters selection, file handling, persistence or a provider call.
+ const nameCounts=new Map();
+ for(const row of entries)nameCounts.set(row.file.name,(nameCounts.get(row.file.name)||0)+1);
+ const duplicate=row=>nameCounts.get(row.file.name)>1;
+ const sessionLabel=row=>row.file.name+(duplicate(row)?" (session item "+row.id+")":"");
  if(retired.current||scope!==getAuthToken())return <div data-testid="videos-app" role="status" className="p-5 text-white">Video session changed.</div>;
  return <div className="flex flex-col h-full text-white overflow-y-auto" data-testid="videos-app">
   <div className="p-3 sm:px-5 sm:pt-4 border-b border-white/10 flex flex-wrap items-center gap-2">
@@ -56,8 +63,8 @@ function LocalVideos({scope}){
   <div className="flex-1 flex flex-col sm:grid sm:grid-cols-3 overflow-hidden min-h-0">
    <div className="sm:col-span-2 p-3 sm:p-5 flex flex-col min-h-0" style={{flex:"1 1 auto",minHeight:240}}>
     <div className="mono-label">// Player</div>
-    <h2 className="font-heading text-base sm:text-xl font-bold mb-2 truncate">{selected?selected.file.name:"Your video player"}</h2>
-    {selected?<VideoPreview key={selection.ticket} row={selected} scope={scope}/>:<div className="flex-1 rounded-xl border border-white/10 flex flex-col items-center justify-center p-5 text-center" style={{minHeight:180,background:"radial-gradient(ellipse at 75% 20%, #243353 0%, #080b15 65%)"}}>
+    <h2 className="font-heading text-base sm:text-xl font-bold mb-2 truncate">{selected?sessionLabel(selected):"Your video player"}</h2>
+    {selected?<VideoPreview key={selection.ticket} row={selected} scope={scope} label={sessionLabel(selected)}/>:<div className="flex-1 rounded-xl border border-white/10 flex flex-col items-center justify-center p-5 text-center" style={{minHeight:180,background:"radial-gradient(ellipse at 75% 20%, #243353 0%, #080b15 65%)"}}>
      <i aria-hidden="true" className="fa-solid fa-circle-play text-4xl text-cyan-300/70 mb-4"/><p className="font-heading font-semibold">No video selected</p><p className="text-xs text-slate-400 mt-1">Add a local file, then select it to open the player.</p>
     </div>}
     <p className="mt-2 text-xs text-slate-400">MP4, M4V, WebM or MOV, up to 512 MiB each. Browser codec support varies. No autoplay.</p>
@@ -67,11 +74,11 @@ function LocalVideos({scope}){
     {!entries.length&&<p className="text-xs text-slate-400">Your session playlist is empty.</p>}
     <div className="flex sm:flex-col gap-2 overflow-x-auto sm:overflow-x-visible pb-1">
      {entries.map(row=><div key={row.id} className="flex-shrink-0 sm:flex-shrink rounded-lg border border-white/10 p-2 transition hover:bg-white/5" style={{minWidth:170}}>
-      <button aria-label={"Open "+row.file.name} aria-pressed={selected?.id===row.id} onClick={()=>choose(row)} className={"w-full text-left flex gap-2 rounded-lg p-1 "+(selected?.id===row.id?"bg-cyan-400/10":"hover:bg-white/5")}>
+      <button aria-label={"Open "+sessionLabel(row)} aria-pressed={selected?.id===row.id} onClick={()=>choose(row)} className={"w-full text-left flex gap-2 rounded-lg p-1 "+(selected?.id===row.id?"bg-cyan-400/10":"hover:bg-white/5")}>
        <div aria-hidden="true" className="w-14 h-10 rounded flex items-center justify-center bg-gradient-to-br from-[#243353] to-[#090b17]"><i className="fa-solid fa-film text-cyan-300/70"/></div>
-       <div className="flex-1 min-w-0"><div className="text-xs font-semibold break-words">{row.file.name}</div><div className="text-[10px] text-slate-400">{formatSize(row.file.size)}</div></div>
+       <div className="flex-1 min-w-0"><div className="text-xs font-semibold break-words">{row.file.name}</div>{duplicate(row)&&<div className="text-[10px] text-cyan-300">{"Session item "+row.id}</div>}<div className="text-[10px] text-slate-400">{formatSize(row.file.size)}</div></div>
       </button>
-      <button aria-label={"Remove "+row.file.name} className="text-[10px] text-slate-400 px-1 py-1 hover:text-white" onClick={()=>remove(row)}>Remove from session</button>
+      <button aria-label={"Remove "+sessionLabel(row)} className="text-[10px] text-slate-400 px-1 py-1 hover:text-white" onClick={()=>remove(row)}>Remove from session</button>
      </div>)}
     </div>
    </aside>
@@ -79,7 +86,7 @@ function LocalVideos({scope}){
  </div>;
 }
 
-function VideoPreview({row,scope}){
+function VideoPreview({row,scope,label}){
  const ref=useRef(null),[state,setState]=useState({kind:"loading"});
  useEffect(()=>{
   const player=ref.current;
@@ -119,7 +126,7 @@ function VideoPreview({row,scope}){
   return release;
  },[row,scope]);
  return <div className="flex-1 rounded-xl overflow-hidden bg-black border border-white/10 min-h-0 flex flex-col" style={{minHeight:180}}>
-  <video ref={ref} data-testid="video-player" aria-label={"Local video: "+row.file.name} controls={state.kind==="ready"} playsInline preload="metadata" className="w-full flex-1 object-contain min-h-0" />
+  <video ref={ref} data-testid="video-player" aria-label={"Local video: "+label} controls={state.kind==="ready"} playsInline preload="metadata" className="w-full flex-1 object-contain min-h-0" />
   {state.kind==="loading"&&<p role="status" className="text-xs p-2 text-slate-400">Checking local video metadata…</p>}
   {state.kind==="error"&&<p role="alert" className="text-xs p-3 text-amber-200">{state.message}</p>}
   {state.kind==="ready"&&<p className="text-xs p-2 text-slate-400">{state.width} × {state.height} · {videoTime(state.duration)} · {formatSize(row.file.size)}</p>}
